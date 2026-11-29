@@ -9,11 +9,11 @@
     "matchedNoticesCount": 0,
     "titanStatus": "Ready",
     "lastScrape": {
-      "id": "scrape_1795964666409",
-      "timestamp": "2026-11-29T15:04:26.409Z",
+      "id": "scrape_1795995785103",
+      "timestamp": "2026-11-29T23:43:05.103Z",
       "status": "completed",
       "dryRun": false,
-      "durationSeconds": 396,
+      "durationSeconds": 216,
       "circularsScanned": 43,
       "totalPostsFound": 382,
       "matchedPosts": 5,
@@ -27,8 +27,8 @@
       "eligibilityUnknown": 0,
       "warningNotificationsSent": 0,
       "errors": [
-        "BB portal did not serve the job list to this runner: F5 CAPTCHA challenge (support ID 2165770899667770935). This is expected on GitHub Actions (cloud IP) — the local Bangladeshi runner covers BB.",
-        "BSCS notice board did not serve content to this runner: F5 CAPTCHA challenge (support ID 2165770900392411860). Expected on cloud IPs — covered by the local runner."
+        "BB portal did not serve the job list to this runner: F5 CAPTCHA challenge (support ID 2165770899670551447). This is expected on GitHub Actions (cloud IP) — the local Bangladeshi runner covers BB.",
+        "BSCS notice board did not serve content to this runner: F5 CAPTCHA challenge (support ID 2165770900408714806). Expected on cloud IPs — covered by the local runner."
       ],
       "bscsNotices": 0,
       "bscsMatched": 0,
@@ -40,7 +40,7 @@
     "scheduler": {
       "enabled": true,
       "intervalMinutes": 360,
-      "nextRun": "2026-11-29T21:04:26.644Z",
+      "nextRun": "2026-11-30T05:43:05.272Z",
       "mode": "GitHub Actions (Every 6h)"
     }
   }
