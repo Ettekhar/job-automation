@@ -1,19 +1,19 @@
 {
   "success": true,
   "stats": {
-    "totalJobs": 335,
+    "totalJobs": 340,
     "matchedJobs": 7,
-    "seenCount": 335,
+    "seenCount": 340,
     "bbJobs": 1,
     "noticesCount": 12,
     "matchedNoticesCount": 1,
     "titanStatus": "Ready",
     "lastScrape": {
-      "id": "scrape_1797162328435",
-      "timestamp": "2026-12-13T11:45:28.435Z",
+      "id": "scrape_1797183923190",
+      "timestamp": "2026-12-13T17:45:23.190Z",
       "status": "completed",
       "dryRun": false,
-      "durationSeconds": 5,
+      "durationSeconds": 11,
       "circularsScanned": 0,
       "totalPostsFound": 1,
       "matchedPosts": 0,
@@ -37,7 +37,7 @@
     "scheduler": {
       "enabled": true,
       "intervalMinutes": 360,
-      "nextRun": "2026-12-13T17:52:34.383Z",
+      "nextRun": "2026-12-13T23:45:25.096Z",
       "mode": "GitHub Actions (Every 6h)"
     }
   }
