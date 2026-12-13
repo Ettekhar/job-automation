@@ -15,5 +15,10 @@ config/*.webp
 *.log
 dist/
 public/screenshots/
+public/api/profile
+public/api/profile.json
+public/api/autofill/
 
 tmp/
+.wrangler/
+.wrangler-dry-run/

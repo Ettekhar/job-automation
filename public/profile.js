@@ -12,7 +12,7 @@ const badgeText = document.getElementById("profileBadgeText");
 const stickyName = document.getElementById("stickyApplicantName");
 const stickyNote = document.getElementById("stickyStatusNote");
 const jsonPreview = document.getElementById("jsonPreviewDisplay");
-const bookmarkletLink = document.getElementById("profileBookmarkletLink");
+
 
 // Buttons
 const btnTopSave = document.getElementById("btnTopSave");
@@ -24,6 +24,10 @@ const btnDeleteProfile = document.getElementById("btnDeleteProfile");
 const btnCopyAddress = document.getElementById("btnCopyAddress");
 const btnCopyJson = document.getElementById("btnCopyJson");
 const btnDownloadJson = document.getElementById("btnDownloadJson");
+const btnRecoverLegacy = document.getElementById("btnRecoverLegacy");
+const btnRecoverLegacyTop = document.getElementById("btnRecoverLegacyTop");
+const btnImportProfile = document.getElementById("btnImportProfile");
+const importProfileFile = document.getElementById("importProfileFile");
 const btnCopyBookmarklet = document.getElementById("btnCopyBookmarklet");
 const toggleMasters = document.getElementById("toggleMasters");
 const mastersContainer = document.getElementById("mastersFieldsContainer");
@@ -64,18 +68,96 @@ let activeEmail = null;
 
 async function getActiveUser() {
   try {
-    const res = await fetch("/api/auth/me");
+    const res = await fetch("/api/auth/me", { cache: "no-store" });
     if (res.ok) {
       const data = await res.json();
       if (data && data.user && data.user.email) {
         activeEmail = data.user.email.toLowerCase().trim();
-        localStorage.setItem("teletalk_active_email", activeEmail);
+        try { localStorage.setItem("teletalk_active_email", activeEmail); } catch (_) {}
         return data.user;
       }
     }
   } catch (_) {}
-  activeEmail = localStorage.getItem("teletalk_active_email") || null;
+  activeEmail = null;
   return null;
+}
+
+// One-time bridge for the old browser-only profile. The encrypted account
+// profile is authoritative; this is only read when the server says it has no
+// profile yet, and it is never written back to browser storage.
+function readLegacyProfile() {
+  try {
+    const keys = [];
+    if (activeEmail) keys.push("teletalk_profile_" + activeEmail);
+    keys.push("teletalk_profile");
+    for (const key of keys) {
+      const raw = localStorage.getItem(key);
+      if (!raw) continue;
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.name_en) return parsed;
+    }
+  } catch (_) {}
+  return null;
+}
+
+function clearLegacyProfile() {
+  try {
+    if (activeEmail) localStorage.removeItem("teletalk_profile_" + activeEmail);
+    localStorage.removeItem("teletalk_profile");
+  } catch (_) {}
+}
+
+// Manual recovery for a profile that was saved by an older version of this
+// page. It only reads the old browser copy; Save Profile is still required to
+// move it into the encrypted account.
+function recoverLegacyProfile() {
+  const legacy = readLegacyProfile();
+  if (!legacy) {
+    showToast("No browser-only profile was found on this site. Try Import backup instead.", "info");
+    return;
+  }
+  currentProfileData = legacy;
+  populateForm(legacy);
+  setProfileStatus(true, legacy.name_en || "Recovered Profile");
+  updateLiveJsonAndBookmarklet();
+  showToast(
+    "Recovered the browser copy. Review it, then click Save Profile to move it to your encrypted account.",
+    "success"
+  );
+}
+
+async function importProfileFromFile(file) {
+  if (!file) return;
+  try {
+    const text = await file.text();
+    const parsed = JSON.parse(text);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("Expected a JSON object.");
+    }
+    currentProfileData = parsed;
+    populateForm(parsed);
+    setProfileStatus(true, parsed.name_en || "Imported Profile");
+    updateLiveJsonAndBookmarklet();
+    showToast(
+      "Backup loaded. Review it, then click Save Profile to move it to your encrypted account.",
+      "success"
+    );
+  } catch (err) {
+    showToast("Could not import that backup: " + err.message, "error");
+  }
+}
+
+async function saveProfilePayload(profile) {
+  const res = await fetch("/api/profile", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(profile),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.success) {
+    throw new Error(data.error || `HTTP ${res.status}`);
+  }
+  return data;
 }
 
 window.handleLogoutClick = async function(e) {
@@ -85,62 +167,71 @@ window.handleLogoutClick = async function(e) {
   window.location.href = "/api/auth/logout";
 };
 
-// Fetch Profile from Server or Static Assets
+// Fetch the encrypted account profile. This is the only authoritative copy,
+// so the phone and every signed-in browser show exactly the same data.
 async function fetchProfile() {
   try {
-    const user = await getActiveUser();
-    let profileData = null;
+    await getActiveUser();
     let exampleData = null;
-    let exists = false;
+    let profileData = null;
+    let serverReachable = false;
 
-    // Load example template schema for sample reference
+    // Load example template schema for sample reference.
     try {
-      const exRes = await fetch("/data/profile.example.json");
+      const exRes = await fetch("/data/profile.example.json", { cache: "no-store" });
       if (exRes.ok) exampleData = await exRes.json();
     } catch (_) {}
     if (exampleData) exampleProfileData = exampleData;
 
-    // 1. Check user-specific localStorage first
-    if (activeEmail) {
-      try {
-        const localUser = localStorage.getItem("teletalk_profile_" + activeEmail);
-        if (localUser) {
-          const parsed = JSON.parse(localUser);
-          if (parsed && parsed.name_en) {
-            profileData = parsed;
-            exists = true;
+    try {
+      const res = await fetch("/api/profile", { cache: "no-store" });
+      serverReachable = res.ok;
+      if (res.ok) {
+        const data = await res.json();
+        if (data && data.exists && data.profile && data.profile.name_en) {
+          if (!activeEmail || !data.profile.email || data.profile.email.toLowerCase() === activeEmail) {
+            profileData = data.profile;
           }
         }
-      } catch (_) {}
-    }
+      }
+    } catch (_) {}
 
-    // 2. If not found in localStorage, fetch from /api/profile
-    if (!profileData) {
-      try {
-        const res = await fetch("/api/profile");
-        if (res.ok) {
-          const data = await res.json();
-          if (data && data.exists && data.profile && data.profile.name_en) {
-            if (!activeEmail || !data.profile.email || data.profile.email.toLowerCase() === activeEmail) {
-              profileData = data.profile;
-              exists = true;
-            }
-          }
-        }
-      } catch (_) {}
-    }
-
-    if (exists && profileData) {
+    if (profileData) {
       currentProfileData = profileData;
       populateForm(currentProfileData);
       setProfileStatus(true, currentProfileData.name_en || "Configured Profile");
-    } else {
-      currentProfileData = null;
-      clearFormFields();
-      if (activeEmail) {
-        setVal("email", activeEmail);
+      updateLiveJsonAndBookmarklet();
+      return;
+    }
+
+    // If the server says there is no profile, recover an older browser-only
+    // copy and move it to the encrypted account. Keep the local copy until the
+    // server confirms the save so nothing is lost.
+    if (serverReachable) {
+      const legacy = readLegacyProfile();
+      if (legacy) {
+        currentProfileData = legacy;
+        populateForm(legacy);
+        setProfileStatus(true, legacy.name_en || "Configured Profile");
+        showToast("Moving the profile saved in this browser into your encrypted account...", "info");
+        try {
+          await saveProfilePayload(legacy);
+          clearLegacyProfile();
+          showToast("Profile moved. Your phone will now see the same data.", "success");
+        } catch (err) {
+          showToast("Could not sync the browser profile yet: " + err.message, "error");
+        }
+        updateLiveJsonAndBookmarklet();
+        return;
       }
-      setProfileStatus(false);
+    }
+
+    currentProfileData = null;
+    clearFormFields();
+    if (activeEmail) setVal("email", activeEmail);
+    setProfileStatus(false);
+    if (!serverReachable) {
+      showToast("Could not reach the encrypted profile store. Check your connection and reload.", "error");
     }
     updateLiveJsonAndBookmarklet();
   } catch (err) {
@@ -438,172 +529,15 @@ function serializeForm() {
   return profile;
 }
 
-// Generate Bookmarklet Code from profile object
-function generateBookmarkletCode(profile) {
-  const code = `(function(){
-    var p = ${JSON.stringify(profile)};
-    function setVal(sel, val) {
-      if (val === undefined || val === null || val === '') return;
-      var el = document.querySelector(sel);
-      if (!el) return;
-      el.value = val;
-      el.dispatchEvent(new Event('input', { bubbles: true }));
-      el.dispatchEvent(new Event('change', { bubbles: true }));
-      el.style.backgroundColor = '#ecfdf5';
-    }
-    function selectFuzzy(sel, wanted) {
-      if (!wanted) return;
-      var el = document.querySelector(sel);
-      if (!el) return;
-      var target = String(wanted).toLowerCase().replace(/[^a-z0-9]/g, '');
-      for (var i = 0; i < el.options.length; i++) {
-        var optText = el.options[i].text.toLowerCase().replace(/[^a-z0-9]/g, '');
-        if (optText === target || optText.indexOf(target) !== -1 || target.indexOf(optText) !== -1) {
-          el.selectedIndex = i;
-          el.dispatchEvent(new Event('change', { bubbles: true }));
-          el.style.backgroundColor = '#ecfdf5';
-          break;
-        }
-      }
-    }
-    function setRevealed(selSelect, selInput, val) {
-      var sel = document.querySelector(selSelect);
-      if (!sel) return;
-      if (val) {
-        selectFuzzy(selSelect, 'Yes');
-        setTimeout(function() { setVal(selInput, val); }, 300);
-      } else {
-        selectFuzzy(selSelect, 'No');
-      }
-    }
+// Removed: the old bookmarklet embedded the full profile (NID, passport,
+// address) in a javascript: URL. Autofill now runs on the paired PC or the
+// server-side route, which loads the encrypted profile.
 
-    // Basic Information
-    setVal('#name', p.name_en);
-    setVal('#name_bn', p.name_bn);
-    setVal('#father', p.father_en);
-    setVal('#father_bn', p.father_bn);
-    setVal('#mother', p.mother_en);
-    setVal('#mother_bn', p.mother_bn);
-    setVal('#dob', p.dob);
-    selectFuzzy('#gender', p.gender);
-    selectFuzzy('#nationality', p.nationality);
-    selectFuzzy('#religion', p.religion);
-    selectFuzzy('#marital_status', p.marital_status);
-    selectFuzzy('#quota', p.quota);
-    selectFuzzy('#dep_status', p.departmental_status);
-
-    // IDs
-    setRevealed('#nid', '#nid_no', p.national_id);
-    setRevealed('#breg', '#breg_no', p.birth_registration);
-    setRevealed('#passport', '#passport_no', p.passport_id);
-
-    // Contact
-    setVal('#mobile', p.mobile);
-    setVal('#confirm_mobile', p.mobile);
-    setVal('#email', p.email);
-
-    // Addresses
-    if (p.present_address) {
-      setVal('#present_care', p.present_address.care_of);
-      setVal('#present_village', p.present_address.village_road_house);
-      selectFuzzy('#present_district', p.present_address.district);
-      setTimeout(function() {
-        selectFuzzy('#present_upazila', p.present_address.upazila);
-      }, 500);
-      setVal('#present_post', p.present_address.post_office);
-      setVal('#present_pcode', p.present_address.post_code);
-    }
-
-    if (p.permanent_address) {
-      setVal('#permanent_care', p.permanent_address.care_of);
-      setVal('#permanent_village', p.permanent_address.village_road_house);
-      selectFuzzy('#permanent_district', p.permanent_address.district);
-      setTimeout(function() {
-        selectFuzzy('#permanent_upazila', p.permanent_address.upazila);
-      }, 500);
-      setVal('#permanent_post', p.permanent_address.post_office);
-      setVal('#permanent_pcode', p.permanent_address.post_code);
-    }
-
-    // Education: SSC
-    if (p.ssc) {
-      selectFuzzy('#ssc_exam', p.ssc.examination);
-      selectFuzzy('#ssc_board', p.ssc.board);
-      setVal('#ssc_roll', p.ssc.roll);
-      selectFuzzy('#ssc_group', p.ssc.group);
-      selectFuzzy('#ssc_result_type', p.ssc.result);
-      setTimeout(function() { setVal('#ssc_result', p.ssc.gpa); }, 300);
-      selectFuzzy('#ssc_year', p.ssc.year);
-    }
-
-    // Education: HSC
-    if (p.hsc) {
-      selectFuzzy('#hsc_exam', p.hsc.examination);
-      selectFuzzy('#hsc_board', p.hsc.board);
-      setVal('#hsc_roll', p.hsc.roll);
-      selectFuzzy('#hsc_group', p.hsc.group);
-      selectFuzzy('#hsc_result_type', p.hsc.result);
-      setTimeout(function() { setVal('#hsc_result', p.hsc.gpa); }, 300);
-      selectFuzzy('#hsc_year', p.hsc.year);
-    }
-
-    // Education: Graduation
-    if (p.graduation) {
-      selectFuzzy('#gra_exam', p.graduation.examination);
-      selectFuzzy('#gra_institute', p.graduation.institute);
-      setTimeout(function() {
-        selectFuzzy('#gra_subject', p.graduation.subject);
-      }, 500);
-      selectFuzzy('#gra_result_type', p.graduation.result);
-      setTimeout(function() { setVal('#gra_result', p.graduation.gpa); }, 300);
-      selectFuzzy('#gra_duration', p.graduation.duration);
-      selectFuzzy('#gra_year', p.graduation.year);
-    }
-
-    // Computer skills
-    var selects = document.querySelectorAll('select');
-    for (var s = 0; s < selects.length; s++) {
-      var rowTxt = (selects[s].closest('tr, div, p') || selects[s].parentElement).innerText;
-      if (/computer|typing|standard aptitude|ms office|ict/i.test(rowTxt)) {
-        selectFuzzy(selects[s], 'Yes');
-      }
-    }
-
-    // Declaration checkbox
-    var chk = document.querySelector('#declaration, input[type=checkbox]#confirm, input[type=checkbox]#declaration');
-    if (!chk) {
-      var cbs = document.querySelectorAll('input[type="checkbox"]');
-      for (var c = 0; c < cbs.length; c++) {
-        var pTxt = (cbs[c].closest('tr, div, p, fieldset') || cbs[c].parentElement).innerText;
-        if (/declare|declaration|knowledge and belief|correct, true/i.test(pTxt)) {
-          chk = cbs[c];
-          break;
-        }
-      }
-      if (!chk && cbs.length > 0) chk = cbs[cbs.length - 1];
-    }
-    if (chk) {
-      chk.checked = true;
-      chk.dispatchEvent(new Event('click', { bubbles: true }));
-      chk.dispatchEvent(new Event('change', { bubbles: true }));
-    }
-
-    alert('✨ Form filled from profile.json! Computer skills selected and declaration ticked. Please solve CAPTCHA and submit.');
-  })();`;
-
-  return code;
-}
-
-// Update JSON Preview & Bookmarklet link in real time
+// Update the live JSON preview
 function updateLiveJsonAndBookmarklet() {
   const currentObj = serializeForm();
   const jsonStr = JSON.stringify(currentObj, null, 2);
   if (jsonPreview) jsonPreview.textContent = jsonStr;
-
-  if (bookmarkletLink) {
-    const rawJs = generateBookmarkletCode(currentObj);
-    bookmarkletLink.href = `javascript:${encodeURIComponent(rawJs)}`;
-  }
 
   const applicant = getVal("name_en");
   stickyName.textContent = applicant || "Applicant Profile";
@@ -630,60 +564,43 @@ async function handleSaveProfile() {
   btnSaveBottom.textContent = "Saving...";
 
   try {
-    // Persist to email-scoped local storage immediately
-    try {
-      if (activeEmail) {
-        localStorage.setItem("teletalk_profile_" + activeEmail, JSON.stringify(profile));
-        localStorage.setItem("teletalk_active_email", activeEmail);
-      }
-      localStorage.setItem("teletalk_profile", JSON.stringify(profile));
-    } catch (_) {}
-
-    const res = await fetch("/api/profile", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(profile),
-    });
-
-    let isSaved = res.ok;
-    try {
-      const data = await res.json();
-      if (data && data.success) isSaved = true;
-    } catch (_) {}
-
+    await saveProfilePayload(profile);
     currentProfileData = profile;
     setProfileStatus(true, profile.name_en);
-    showToast("✅ Profile saved successfully!", "success");
+    clearLegacyProfile();
+    showToast("Profile saved to your encrypted account. Your phone will see the same data.", "success");
   } catch (err) {
-    currentProfileData = profile;
-    setProfileStatus(true, profile.name_en);
-    showToast("✅ Profile saved locally in your browser!", "success");
+    showToast("Could not save profile: " + err.message, "error");
   } finally {
     btnTopSave.disabled = false;
     btnSaveBottom.disabled = false;
-    btnTopSave.innerHTML = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"></path><polyline points="17 21 17 13 7 13 7 21"></polyline><polyline points="7 3 7 8 15 8"></polyline></svg> <span>Save Profile</span>`;
-    btnSaveBottom.textContent = "💾 Save Profile";
+    btnTopSave.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"></path><polyline points="17 21 17 13 7 13 7 21"></polyline><polyline points="7 3 7 8 15 8"></polyline></svg> <span>Save Profile</span>';
+    btnSaveBottom.textContent = "Save Profile";
   }
 }
 
 // Delete Profile
 async function handleDeleteProfile() {
-  const confirmDelete = window.confirm("Are you sure you want to delete config/profile.json? All saved applicant information will be removed.");
+  const confirmDelete = window.confirm(
+    "Delete your encrypted applicant profile? This removes it from every device signed in to this account."
+  );
   if (!confirmDelete) return;
 
   try {
     const res = await fetch("/api/profile", { method: "DELETE" });
     const data = await res.json();
     if (data.success) {
+      clearLegacyProfile();
       currentProfileData = null;
       clearFormFields();
       setProfileStatus(false);
-      showToast("🗑️ Profile deleted. Ready for new applicant data.", "info");
+      updateLiveJsonAndBookmarklet();
+      showToast("Profile deleted from your encrypted account.", "info");
     } else {
-      showToast("❌ Failed to delete: " + data.error, "error");
+      showToast("Failed to delete: " + (data.error || "Unknown error"), "error");
     }
   } catch (err) {
-    showToast("❌ Network error: " + err.message, "error");
+    showToast("Network error: " + err.message, "error");
   }
 }
 
@@ -701,40 +618,37 @@ function copyPresentToPermanent() {
 
 // Copy JSON helper
 function copyJsonToClipboard() {
+  if (!window.confirm("This copies your unencrypted profile to the clipboard. Keep it private. Continue?")) return;
   const profile = serializeForm();
   const jsonStr = JSON.stringify(profile, null, 2);
   navigator.clipboard.writeText(jsonStr).then(() => {
-    showToast("📋 Profile JSON copied to clipboard!", "success");
+    showToast("Profile JSON copied. Clear the clipboard when you are done.", "success");
   }).catch(() => {
     showToast("Failed to copy JSON", "error");
   });
 }
 
-// Download profile.json
+// Download an unencrypted backup
 function downloadProfileJson() {
+  if (!window.confirm("This downloads an unencrypted JSON backup. Keep the file private. Continue?")) return;
   const profile = serializeForm();
   const jsonStr = JSON.stringify(profile, null, 2);
   const blob = new Blob([jsonStr], { type: "application/json" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = "profile.json";
+  a.download = "profile-backup.json";
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
-  showToast("💾 Downloading profile.json...", "info");
+  showToast("Downloading unencrypted profile backup...", "info");
 }
 
-// Copy Bookmarklet script for DevTools console
+// The old bookmarklet copied the complete profile to the clipboard. Removed
+// for security; autofill now runs on the paired PC or server-side route.
 function copyBookmarkletScript() {
-  const profile = serializeForm();
-  const rawJs = generateBookmarkletCode(profile);
-  navigator.clipboard.writeText(rawJs).then(() => {
-    showToast("📋 Bookmarklet JavaScript copied to clipboard!", "success");
-  }).catch(() => {
-    showToast("Failed to copy bookmarklet", "error");
-  });
+  showToast("Bookmarklet autofill was removed for security. Use the paired PC instead.", "info");
 }
 
 // Load Sample Data
@@ -801,7 +715,20 @@ document.addEventListener("DOMContentLoaded", () => {
   // JSON & Bookmarklet tools
   btnCopyJson.addEventListener("click", copyJsonToClipboard);
   btnDownloadJson.addEventListener("click", downloadProfileJson);
-  btnCopyBookmarklet.addEventListener("click", copyBookmarkletScript);
+  if (btnCopyBookmarklet) btnCopyBookmarklet.addEventListener("click", copyBookmarkletScript);
+
+  // Recovery / import tools for a profile saved by an older browser page.
+  if (btnRecoverLegacy) btnRecoverLegacy.addEventListener("click", recoverLegacyProfile);
+  if (btnRecoverLegacyTop) btnRecoverLegacyTop.addEventListener("click", recoverLegacyProfile);
+  if (btnImportProfile && importProfileFile) {
+    btnImportProfile.addEventListener("click", () => importProfileFile.click());
+    importProfileFile.addEventListener("change", () => {
+      const file = importProfileFile.files && importProfileFile.files[0];
+      importProfileFromFile(file).finally(() => {
+        importProfileFile.value = "";
+      });
+    });
+  }
 
   // Masters Toggle
   toggleMasters.addEventListener("change", (e) => {

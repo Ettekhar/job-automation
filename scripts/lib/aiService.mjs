@@ -42,10 +42,13 @@ export function getAIConfig() {
     cloudflare: {
       id: "cloudflare",
       name: "Cloudflare Workers AI",
-      accountId: process.env.CF_ACCOUNT_ID || "",
-      apiToken: process.env.CF_API_TOKEN || "",
+      accountId: process.env.CLOUDFLARE_AI_ACCOUNT_ID || process.env.CF_ACCOUNT_ID || "",
+      apiToken: process.env.CLOUDFLARE_AI_API_TOKEN || process.env.CF_API_TOKEN || "",
       model: process.env.CF_MODEL || "@cf/meta/llama-3.2-11b-vision-instruct",
-      configured: Boolean(process.env.CF_ACCOUNT_ID && process.env.CF_API_TOKEN),
+      configured: Boolean(
+        (process.env.CLOUDFLARE_AI_ACCOUNT_ID || process.env.CF_ACCOUNT_ID) &&
+          (process.env.CLOUDFLARE_AI_API_TOKEN || process.env.CF_API_TOKEN)
+      ),
       hasVision: true,
       freeTier: "100,000 req/day free",
       signupUrl: "https://dash.cloudflare.com/"
@@ -69,8 +72,8 @@ export async function saveAIConfig(newConfig) {
   if (newConfig.openrouterModel !== undefined) updates["OPENROUTER_MODEL"] = newConfig.openrouterModel.trim();
   if (newConfig.groqKey !== undefined) updates["GROQ_API_KEY"] = newConfig.groqKey.trim();
   if (newConfig.groqModel !== undefined) updates["GROQ_MODEL"] = newConfig.groqModel.trim() || "qwen/qwen3.8-27b";
-  if (newConfig.cfAccountId !== undefined) updates["CF_ACCOUNT_ID"] = newConfig.cfAccountId.trim();
-  if (newConfig.cfApiToken !== undefined) updates["CF_API_TOKEN"] = newConfig.cfApiToken.trim();
+  if (newConfig.cfAccountId !== undefined) updates["CLOUDFLARE_AI_ACCOUNT_ID"] = newConfig.cfAccountId.trim();
+  if (newConfig.cfApiToken !== undefined) updates["CLOUDFLARE_AI_API_TOKEN"] = newConfig.cfApiToken.trim();
   if (newConfig.cfModel !== undefined) updates["CF_MODEL"] = newConfig.cfModel.trim();
 
   // 1. Immediately apply to active in-memory environment
@@ -116,8 +119,14 @@ export async function testAIProvider(providerName, overrides = {}) {
       if (!apiKey) throw new Error("Groq API Key is empty");
       responseText = await callGroqAPI(testPrompt, null, { key: apiKey, model });
     } else if (providerName === "cloudflare") {
-      const accountId = overrides.accountId !== undefined ? overrides.accountId : process.env.CF_ACCOUNT_ID;
-      const apiToken = overrides.apiToken !== undefined ? overrides.apiToken : process.env.CF_API_TOKEN;
+      const accountId =
+        overrides.accountId !== undefined
+          ? overrides.accountId
+          : process.env.CLOUDFLARE_AI_ACCOUNT_ID || process.env.CF_ACCOUNT_ID;
+      const apiToken =
+        overrides.apiToken !== undefined
+          ? overrides.apiToken
+          : process.env.CLOUDFLARE_AI_API_TOKEN || process.env.CF_API_TOKEN;
       if (!accountId || !apiToken) throw new Error("Cloudflare Account ID or API Token is empty");
       responseText = await callCloudflareAPI(testPrompt, null, { accountId, apiToken });
     } else {
@@ -322,8 +331,18 @@ export async function callGroqAPI(prompt, base64Image = null, opts = {}) {
 }
 
 export async function callCloudflareAPI(prompt, base64Image = null, opts = {}) {
-  const accountId = (opts.accountId || process.env.CF_ACCOUNT_ID || "").trim();
-  const apiToken = (opts.apiToken || process.env.CF_API_TOKEN || "").trim();
+  const accountId = (
+    opts.accountId ||
+    process.env.CLOUDFLARE_AI_ACCOUNT_ID ||
+    process.env.CF_ACCOUNT_ID ||
+    ""
+  ).trim();
+  const apiToken = (
+    opts.apiToken ||
+    process.env.CLOUDFLARE_AI_API_TOKEN ||
+    process.env.CF_API_TOKEN ||
+    ""
+  ).trim();
   if (!accountId || !apiToken) return null;
 
   let model, body;
@@ -391,7 +410,10 @@ export async function callAIWithCascade(prompt, base64Image = null, opts = {}) {
   const providers = [
     { name: "Gemini",      fn: callGeminiAPI,     hasKey: Boolean(process.env.GEMINI_API_KEY?.trim()) },
     { name: "Groq",        fn: callGroqAPI,        hasKey: Boolean(process.env.GROQ_API_KEY?.trim()) },
-    { name: "Cloudflare",  fn: callCloudflareAPI,  hasKey: Boolean(process.env.CF_ACCOUNT_ID && process.env.CF_API_TOKEN) },
+    { name: "Cloudflare",  fn: callCloudflareAPI,  hasKey: Boolean(
+      (process.env.CLOUDFLARE_AI_ACCOUNT_ID || process.env.CF_ACCOUNT_ID) &&
+      (process.env.CLOUDFLARE_AI_API_TOKEN || process.env.CF_API_TOKEN)
+    ) },
     { name: "OpenRouter",  fn: callOpenRouterAPI,  hasKey: Boolean(process.env.OPENROUTER_API_KEY?.trim()) }
   ];
 

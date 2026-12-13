@@ -47,7 +47,7 @@ async function build() {
   const history = await readJsonSafe(path.join(DATA_DIR, "scrape-history.json"), []);
   const keywords = await readJsonSafe(path.join(CONFIG_DIR, "keywords.json"), { include: [], exclude: [] });
   const profileExample = await readJsonSafe(path.join(CONFIG_DIR, "profile.example.json"), {});
-  const profile = await readJsonSafe(path.join(CONFIG_DIR, "profile.json"), profileExample);
+  
   const status = await readJsonSafe(path.join(DATA_DIR, "status.json"), {
     lastRun: new Date().toISOString(),
     trigger: "build",
@@ -130,7 +130,7 @@ async function build() {
   await writeJsonSafe(path.join(publicDataDir, "scrape-history.json"), history);
   await writeJsonSafe(path.join(publicDataDir, "keywords.json"), keywords);
   await writeJsonSafe(path.join(publicDataDir, "overview.json"), overviewData);
-  await writeJsonSafe(path.join(publicDataDir, "profile.json"), { name_en: "", email: "" });
+  
   await writeJsonSafe(path.join(publicDataDir, "profile.example.json"), profileExample);
   await writeJsonSafe(path.join(publicDataDir, "settings.json"), settingsData.settings);
   await writeJsonSafe(path.join(publicDataDir, "status.json"), status);
@@ -152,79 +152,11 @@ async function build() {
   await writeJsonSafe(path.join(publicApiDir, "auth", "me"), authMeData);
   await writeJsonSafe(path.join(publicApiDir, "auth", "me.json"), authMeData);
 
-  const profileApiData = {
-    success: true,
-    exists: false,
-    profile: null,
-    example: profileExample,
-  };
-  await writeJsonSafe(path.join(publicApiDir, "profile"), profileApiData);
-  await writeJsonSafe(path.join(publicApiDir, "profile.json"), profileApiData);
-
-  // Bookmarklet API - dynamically reads profile from browser localStorage
-  const jsCode = `(function(){
-    var p = null;
-    try {
-      var actEmail = localStorage.getItem('teletalk_active_email');
-      var raw = actEmail ? localStorage.getItem('teletalk_profile_' + actEmail.toLowerCase()) : null;
-      if (!raw) raw = localStorage.getItem('teletalk_profile');
-      if (raw) p = JSON.parse(raw);
-    } catch(e){}
-    if (!p || !p.name_en) {
-      alert('⚠️ No active profile found in your browser! Please open your Teletalk Job Radar Profile page and save your details first.');
-      return;
-    }
-    function setVal(sel, val) {
-      if (val === undefined || val === null || val === '') return;
-      var el = document.querySelector(sel);
-      if (!el) return;
-      el.value = val;
-      el.dispatchEvent(new Event('input', { bubbles: true }));
-      el.dispatchEvent(new Event('change', { bubbles: true }));
-      el.style.backgroundColor = '#ecfdf5';
-    }
-    function selectFuzzy(sel, wanted) {
-      if (!wanted) return;
-      var el = document.querySelector(sel);
-      if (!el || !el.options) return;
-      var target = String(wanted).toLowerCase().replace(/[^a-z0-9]/g, '');
-      for (var i = 0; i < el.options.length; i++) {
-        var opt = el.options[i].text.toLowerCase().replace(/[^a-z0-9]/g, '');
-        if (opt === target || opt.indexOf(target) !== -1 || target.indexOf(opt) !== -1) {
-          el.selectedIndex = i;
-          el.dispatchEvent(new Event('change', { bubbles: true }));
-          el.style.backgroundColor = '#ecfdf5';
-          break;
-        }
-      }
-    }
-    if (p.name_en) setVal('#name, input[name="name"]', p.name_en);
-    if (p.name_bn) setVal('#name_bn, input[name="name_bn"]', p.name_bn);
-    if (p.father_en) setVal('#father, input[name="father"]', p.father_en);
-    if (p.mother_en) setVal('#mother, input[name="mother"]', p.mother_en);
-    if (p.dob) {
-      var parts = p.dob.split('-');
-      if (parts.length === 3) {
-        selectFuzzy('#dob_year, select[name="dob_year"]', parts[0]);
-        selectFuzzy('#dob_month, select[name="dob_month"]', parts[1]);
-        selectFuzzy('#dob_day, select[name="dob_day"]', parts[2]);
-      }
-    }
-    if (p.gender) selectFuzzy('#gender, select[name="gender"]', p.gender);
-    if (p.religion) selectFuzzy('#religion, select[name="religion"]', p.religion);
-    if (p.nid) setVal('#nid, input[name="nid"]', p.nid);
-    if (p.mobile) setVal('#mobile, input[name="mobile"]', p.mobile);
-    if (p.email) setVal('#email, input[name="email"]', p.email);
-    alert('✅ Teletalk form autofilled successfully with your profile!');
-  })();`;
-
-  const bookmarkletData = {
-    success: true,
-    rawJs: jsCode,
-    bookmarkletUrl: "javascript:" + encodeURIComponent(jsCode),
-  };
-  await writeJsonSafe(path.join(publicApiDir, "autofill", "bookmarklet"), bookmarkletData);
-  await writeJsonSafe(path.join(publicApiDir, "autofill", "bookmarklet.json"), bookmarkletData);
+  // Profile endpoints are intentionally not generated as static assets.
+  // They are served by the authenticated control API from encrypted D1.
+  await fs.rm(path.join(publicApiDir, "profile"), { force: true });
+  await fs.rm(path.join(publicApiDir, "profile.json"), { force: true });
+  await fs.rm(path.join(publicApiDir, "autofill"), { recursive: true, force: true });
 
   // 4. Create public/_redirects for Cloudflare Pages SPA & API mapping
   const redirects = `# Cloudflare Pages Redirects
@@ -236,8 +168,6 @@ async function build() {
 /api/auth/me /api/auth/me.json 200
 /api/auth/status /api/auth/status.json 200
 /api/settings /api/settings.json 200
-/api/profile /api/profile.json 200
-/api/autofill/bookmarklet /api/autofill/bookmarklet.json 200
 `;
   await fs.writeFile(path.join(PUBLIC_DIR, "_redirects"), redirects, "utf-8");
 

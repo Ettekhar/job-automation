@@ -3,13 +3,24 @@
  * Main entrypoint for job-automation Worker
  */
 
+import { handleControlApi } from "./src/app.mjs";
+import { expireLeases, pruneAllCommands } from "./src/db/commands.mjs";
+import { createCommand } from "./src/db/commands.mjs";
+import { markStaleDevicesOffline } from "./src/db/devices.mjs";
+import { ensureUser, listUsers } from "./src/db/users.mjs";
+import { getProfile } from "./src/db/profile.mjs";
+import { parseCookies, signSession, verifySession } from "./src/lib/session.mjs";
+import { COMMAND_TYPES } from "./src/lib/validate.mjs";
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const pathname = url.pathname;
 
-    // 1. Route /api/* requests
+    // 1. Route /api/* requests through the control API first, then legacy.
     if (pathname.startsWith("/api/")) {
+      const controlResponse = await handleControlApi(request, env, ctx);
+      if (controlResponse) return controlResponse;
       return handleApiRequest(request, env, ctx);
     }
 
@@ -31,6 +42,9 @@ export default {
       if (pathname === "/login" || pathname === "/login/") {
         return env.ASSETS.fetch(new URL("/login.html", request.url));
       }
+      if (pathname === "/devices" || pathname === "/devices/") {
+        return env.ASSETS.fetch(new URL("/devices.html", request.url));
+      }
 
       // Default fallback to index.html
       return env.ASSETS.fetch(new URL("/index.html", request.url));
@@ -38,16 +52,44 @@ export default {
 
     return new Response("Not Found", { status: 404 });
   },
+
+  async scheduled(event, env, ctx) {
+    if (!env.DB) return;
+    ctx.waitUntil(runScheduled(event, env));
+  },
 };
 
-function parseCookies(header) {
-  const map = {};
-  if (!header) return map;
-  header.split(";").forEach((pair) => {
-    const [k, ...v] = pair.trim().split("=");
-    if (k) map[k] = decodeURIComponent(v.join("="));
-  });
-  return map;
+async function runScheduled(event, env) {
+  try {
+    if (event.cron === "*/5 * * * *") {
+      await expireLeases(env.DB);
+      await markStaleDevicesOffline(env.DB);
+      // Keep the Recent commands list bounded; queued/running work is kept.
+      await pruneAllCommands(env.DB, { keep: 50 });
+      return;
+    }
+
+    let type = null;
+    if (event.cron === "45 23,5,11,17 * * *") type = "scan.bb";
+    if (event.cron === "0 0,6,12,18 * * *") type = "scan.teletalk";
+    if (!type) return;
+
+    const meta = COMMAND_TYPES[type];
+    const users = await listUsers(env.DB);
+    const stamp = new Date(event.scheduledTime || Date.now()).toISOString().slice(0, 13);
+    for (const user of users) {
+      await createCommand(env.DB, {
+        email: user.email,
+        type,
+        payload: {},
+        requiredCapability: meta.capability,
+        idempotencyKey: `${type}:${stamp}`,
+        ttlSeconds: meta.ttlSeconds,
+      });
+    }
+  } catch (err) {
+    console.error("Scheduled task failed:", err);
+  }
 }
 
 function setCookieHeader(token, maxAge = 7 * 24 * 3600) {
@@ -56,58 +98,6 @@ function setCookieHeader(token, maxAge = 7 * 24 * 3600) {
 
 function clearCookieHeader() {
   return `__session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`;
-}
-
-async function signSession(user, secretStr) {
-  const enc = new TextEncoder();
-  const payload = btoa(unescape(encodeURIComponent(JSON.stringify({
-    email: user.email,
-    name: user.name || user.email,
-    picture: user.picture || null,
-    exp: Date.now() + 7 * 24 * 3600 * 1000,
-  })))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-
-  const key = await crypto.subtle.importKey(
-    "raw",
-    enc.encode(secretStr || "default-secret-change-in-env-32-chars!"),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"]
-  );
-  const sigBuffer = await crypto.subtle.sign("HMAC", key, enc.encode(payload));
-  const sig = btoa(String.fromCharCode(...new Uint8Array(sigBuffer)))
-    .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-  return `${payload}.${sig}`;
-}
-
-async function verifySession(token, secretStr) {
-  if (!token || typeof token !== "string" || !token.includes(".")) return null;
-  const [payloadStr, sigStr] = token.split(".");
-  if (!payloadStr || !sigStr) return null;
-  try {
-    const enc = new TextEncoder();
-    const key = await crypto.subtle.importKey(
-      "raw",
-      enc.encode(secretStr || "default-secret-change-in-env-32-chars!"),
-      { name: "HMAC", hash: "SHA-256" },
-      false,
-      ["verify"]
-    );
-    let base64 = sigStr.replace(/-/g, "+").replace(/_/g, "/");
-    while (base64.length % 4) base64 += "=";
-    const sigBytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
-    const valid = await crypto.subtle.verify("HMAC", key, sigBytes, enc.encode(payloadStr));
-    if (!valid) return null;
-
-    let pBase64 = payloadStr.replace(/-/g, "+").replace(/_/g, "/");
-    while (pBase64.length % 4) pBase64 += "=";
-    const jsonStr = decodeURIComponent(escape(atob(pBase64)));
-    const data = JSON.parse(jsonStr);
-    if (data.exp && Date.now() > data.exp) return null;
-    return data;
-  } catch (_) {
-    return null;
-  }
 }
 
 async function handleApiRequest(request, env, ctx) {
@@ -120,7 +110,7 @@ async function handleApiRequest(request, env, ctx) {
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type, Authorization",
-    "Cache-Control": "public, max-age=60",
+    "Cache-Control": "no-store",
   };
 
   if (method === "OPTIONS") {
@@ -302,6 +292,14 @@ async function handleApiRequest(request, env, ctx) {
         picture: profile.picture || null,
       };
 
+      if (env.DB) {
+        try {
+          await ensureUser(env.DB, user);
+        } catch (err) {
+          console.error("Could not persist user to D1:", err.message);
+        }
+      }
+
       const secret = env.AUTH_SECRET || "default-session-secret-key-32-bytes";
       const sessionToken = await signSession(user, secret);
 
@@ -359,29 +357,18 @@ async function handleApiRequest(request, env, ctx) {
   }
 
   // 6. /api/profile
+  // The authenticated, encrypted control API owns this route. If a request
+  // reaches this legacy fallback, profile storage is unavailable; never
+  // pretend a save succeeded or return a client-supplied profile.
   if (path === "/profile" || path === "/profile/") {
-    if (method === "GET") {
-      const example = await getAssetJson("/data/profile.example.json", {});
-      // In Cloudflare Worker, profiles are client-managed per user email via browser storage
-      // Never return any user's personal details to a new session
-      return new Response(
-        JSON.stringify({
-          success: true,
-          exists: false,
-          profile: null,
-          example: example,
-        }),
-        { headers: jsonHeaders }
-      );
-    }
-    if (method === "POST") {
-      let body = {};
-      try { body = await request.json(); } catch (_) { }
-      return new Response(
-        JSON.stringify({ success: true, message: "Profile saved successfully!", profile: body }),
-        { headers: jsonHeaders }
-      );
-    }
+    return new Response(
+      JSON.stringify({
+        success: false,
+        error: "Profile storage is unavailable on this deployment.",
+        code: "profile_storage_unavailable",
+      }),
+      { status: 503, headers: jsonHeaders }
+    );
   }
 
   // 7. /api/settings
@@ -442,61 +429,17 @@ async function handleApiRequest(request, env, ctx) {
   }
 
   // 10. /api/autofill/bookmarklet
+  // Removed: the old bookmarklet embedded the complete profile (NID, passport,
+  // address) in a javascript: URL. Autofill now runs on the paired PC or via
+  // the authenticated server route below.
   if (path === "/autofill/bookmarklet" || path === "/autofill/bookmarklet/") {
-    const profile = await getAssetJson("/data/profile.json", await getAssetJson("/data/profile.example.json", {}));
-    const jsCode = `(function(){
-      var p = ${JSON.stringify(profile)};
-      function setVal(sel, val) {
-        if (val === undefined || val === null || val === '') return;
-        var el = document.querySelector(sel);
-        if (!el) return;
-        el.value = val;
-        el.dispatchEvent(new Event('input', { bubbles: true }));
-        el.dispatchEvent(new Event('change', { bubbles: true }));
-        el.style.backgroundColor = '#ecfdf5';
-      }
-      function selectFuzzy(sel, wanted) {
-        if (!wanted) return;
-        var el = document.querySelector(sel);
-        if (!el || !el.options) return;
-        var target = String(wanted).toLowerCase().replace(/[^a-z0-9]/g, '');
-        for (var i = 0; i < el.options.length; i++) {
-          var opt = el.options[i].text.toLowerCase().replace(/[^a-z0-9]/g, '');
-          if (opt === target || opt.indexOf(target) !== -1 || target.indexOf(opt) !== -1) {
-            el.selectedIndex = i;
-            el.dispatchEvent(new Event('change', { bubbles: true }));
-            el.style.backgroundColor = '#ecfdf5';
-            break;
-          }
-        }
-      }
-      if (p.name_en) setVal('#name, input[name="name"]', p.name_en);
-      if (p.name_bn) setVal('#name_bn, input[name="name_bn"]', p.name_bn);
-      if (p.father_en) setVal('#father, input[name="father"]', p.father_en);
-      if (p.mother_en) setVal('#mother, input[name="mother"]', p.mother_en);
-      if (p.dob) {
-        var parts = p.dob.split('-');
-        if (parts.length === 3) {
-          selectFuzzy('#dob_year, select[name="dob_year"]', parts[0]);
-          selectFuzzy('#dob_month, select[name="dob_month"]', parts[1]);
-          selectFuzzy('#dob_day, select[name="dob_day"]', parts[2]);
-        }
-      }
-      if (p.gender) selectFuzzy('#gender, select[name="gender"]', p.gender);
-      if (p.religion) selectFuzzy('#religion, select[name="religion"]', p.religion);
-      if (p.nid) setVal('#nid, input[name="nid"]', p.nid);
-      if (p.mobile) setVal('#mobile, input[name="mobile"]', p.mobile);
-      if (p.email) setVal('#email, input[name="email"]', p.email);
-      alert('✅ Teletalk form autofilled successfully with your profile!');
-    })();`;
-
     return new Response(
       JSON.stringify({
-        success: true,
-        rawJs: jsCode,
-        bookmarkletUrl: "javascript:" + encodeURIComponent(jsCode),
+        success: false,
+        error: "Bookmarklet autofill was removed for security. Use the paired PC or /api/autofill/run.",
+        code: "bookmarklet_removed",
       }),
-      { headers: jsonHeaders }
+      { status: 410, headers: jsonHeaders }
     );
   }
 
@@ -518,11 +461,36 @@ async function handleApiRequest(request, env, ctx) {
       body = await request.json();
     } catch (e) { }
 
+    body = body || {};
     const { url: targetUrl, postTitle } = body;
-    let profile = body.profile;
 
+    // Never trust a client-supplied profile here. Load the authenticated
+    // user's encrypted profile from D1 so a phone never has to hold it.
+    const cookies = parseCookies(request.headers.get("Cookie"));
+    const secret = env.AUTH_SECRET || "default-session-secret-key-32-bytes";
+    const user = cookies["__session"] ? await verifySession(cookies["__session"], secret) : null;
+    if (!user) {
+      return new Response(
+        JSON.stringify({ success: false, error: "Authentication required", code: "auth_required" }),
+        { status: 401, headers: jsonHeaders }
+      );
+    }
+    if (!env.DB) {
+      return new Response(
+        JSON.stringify({ success: false, error: "Profile storage is unavailable", code: "profile_storage_unavailable" }),
+        { status: 503, headers: jsonHeaders }
+      );
+    }
+    const profile = await getProfile(env.DB, user.email, env);
     if (!profile) {
-      profile = await getAssetJson("/data/profile.json", await getAssetJson("/data/profile.example.json", {}));
+      return new Response(
+        JSON.stringify({
+          success: false,
+          error: "Save your profile before using autofill.",
+          code: "profile_missing",
+        }),
+        { status: 400, headers: jsonHeaders }
+      );
     }
 
     // ---- NEW: relay path -------------------------------------------------
@@ -582,7 +550,7 @@ async function handleApiRequest(request, env, ctx) {
           success: false,
           browserNotConfigured: true,
           message:
-            "Cloudflare Browser Run (MYBROWSER) is not enabled on this Worker, and no AUTOFILL_RELAY_URL is configured. Enable Browser Rendering, or set AUTOFILL_RELAY_URL to point at your VPS relay, or use Method 1 (1-Click Bookmarklet)!",
+            "Cloudflare Browser Run (MYBROWSER) is not enabled on this Worker, and no AUTOFILL_RELAY_URL is configured. Enable Browser Rendering, or set AUTOFILL_RELAY_URL to point at your VPS relay, or use the paired PC agent.",
         }),
         { headers: jsonHeaders }
       );
@@ -605,7 +573,7 @@ async function handleApiRequest(request, env, ctx) {
             `Teletalk's server is refusing connections from Cloudflare's network (${preflightErr.message}). ` +
             `This isn't something the Worker can retry past -- Teletalk firewalls off cloud-provider IP ranges, ` +
             `and Cloudflare Browser Rendering shares that same pool. Configure AUTOFILL_RELAY_URL to route this ` +
-            `through your VPS relay, use the 1-Click Bookmarklet, or run your local autofill.mjs Playwright script.`,
+            `through your VPS relay, use the paired PC agent, or run your local autofill.mjs Playwright script.`,
           logs: [`[preflight] ${preflightErr.message}`],
         }),
         { headers: jsonHeaders }
@@ -873,5 +841,8 @@ async function handleApiRequest(request, env, ctx) {
   }
 
   // 12. Fallback
-  return new Response(JSON.stringify({ success: true, message: "OK" }), { headers: jsonHeaders });
+  return new Response(
+    JSON.stringify({ success: false, error: "Unknown API route", code: "not_found" }),
+    { status: 404, headers: jsonHeaders }
+  );
 }

@@ -12,6 +12,12 @@ const BB_LISTING_URL = `${BB_BASE}/onlineapp/joblist.php`;
 // Resource types to block for faster loading
 const BLOCKED = new Set(["image", "media", "font", "stylesheet"]);
 
+// The portal changes its table class every so often (Nov 2026:
+// pageBodyText -> responsive-table), so accept every variant we have seen.
+// Keep this in sync with the selector used inside page.evaluate() below.
+const TABLE_SELECTOR =
+  "table.pageBodyText, table.responsive-table, table.w3-table-all";
+
 /**
  * The BB portal is protected by an F5 anti-bot layer. Requests coming from
  * cloud/datacenter IP ranges (GitHub Actions, Cloudflare, AWS, ...) receive a
@@ -104,9 +110,9 @@ export async function scrapeBBJobs(browser, keywords, seenIds, log) {
       };
     }
 
-    // Wait for the job table
+    // Wait for the job table (any known markup variant)
     const tableFound = await page
-      .waitForSelector("table.pageBodyText", { timeout: 15000 })
+      .waitForSelector(TABLE_SELECTOR, { timeout: 15000 })
       .then(() => true)
       .catch(() => false);
 
@@ -127,7 +133,9 @@ export async function scrapeBBJobs(browser, keywords, seenIds, log) {
       const results = [];
       let currentSection = "Bangladesh Bank";
 
-      const rows = document.querySelectorAll("table.pageBodyText tr");
+      const rows = document.querySelectorAll(
+        ":is(table.pageBodyText, table.responsive-table, table.w3-table-all) tr"
+      );
       for (const row of rows) {
         // Section header rows (colspan, bold advertisement title)
         const headerCell = row.querySelector("td[colspan]");
@@ -295,7 +303,7 @@ export async function scrapeBSCSNotices(browser, keywords, log) {
     }
 
     const tableFound = await page
-      .waitForSelector("table.w3-table-all", { timeout: 15000 })
+      .waitForSelector(TABLE_SELECTOR, { timeout: 15000 })
       .then(() => true)
       .catch(() => false);
 
@@ -311,7 +319,9 @@ export async function scrapeBSCSNotices(browser, keywords, log) {
     }
 
     const rawRows = await page.evaluate((pdfBase) => {
-      const rows = document.querySelectorAll("table.w3-table-all tr:not(.bar)");
+      const rows = document.querySelectorAll(
+        ":is(table.pageBodyText, table.responsive-table, table.w3-table-all) tr:not(.bar)"
+      );
       const results = [];
 
       for (const row of rows) {
@@ -322,11 +332,12 @@ export async function scrapeBSCSNotices(browser, keywords, log) {
         const circularFor = cells[1]?.textContent.trim();
         const title = cells[2]?.textContent.trim();
 
-        // Extract PDF filename from onclick or href
+        // Extract PDF filename from onclick or href. The Details control used
+        // to be an <a onclick>; in Nov 2026 it became a <button onclick>.
         let pdfUrl = null;
-        const onclickEl = cells[3]?.querySelector("a[onclick]");
+        const onclickEl = cells[3]?.querySelector("[onclick*='showpdf']");
         if (onclickEl) {
-          const m = onclickEl.getAttribute("onclick")?.match(/showpdf\('([^']+)'\)/);
+          const m = onclickEl.getAttribute("onclick")?.match(/showpdf\(['"]([^'"]+)['"]\)/);
           if (m) pdfUrl = pdfBase + m[1];
         }
         // Fallback: direct download href

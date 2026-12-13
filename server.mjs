@@ -2,8 +2,10 @@ import "dotenv/config";
 import express from "express";
 import cookieParser from "cookie-parser";
 import path from "node:path";
+import fs from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
+import os from "node:os";
 import {
   getStoredJobs,
   getScrapeHistory,
@@ -24,13 +26,22 @@ import {
   getAppliedJobs,
   saveAppliedJobs,
   addOrUpdateAppliedJob,
+  updateAppliedJob,
   deleteAppliedJob,
   getSeenNotices,
   saveSeenNotices,
 } from "./scripts/lib/store.mjs";
 import { runScraper } from "./scripts/lib/scraperCore.mjs";
+import { pushSnapshot, resolveSyncConfig } from "./scripts/lib/cloudSync.mjs";
 import { testSmtpConnection, notifyJob, notifyBankNotice, formatDate } from "./scripts/notify.mjs";
 import { getAIConfig, saveAIConfig, testAIProvider } from "./scripts/lib/aiService.mjs";
+import {
+  BRIDGE_APP_ID,
+  applyBridgeCors,
+  bridgeTokenMatches,
+  isOriginAllowed,
+  resolveAllowedOrigins,
+} from "./scripts/lib/bridge.mjs";
 import { scrapeBBJobs, scrapeBSCSNotices } from "./scripts/lib/bbScraper.mjs";
 import { chromium } from "playwright";
 import {
@@ -271,9 +282,90 @@ app.get("/api/auth/me", authMiddleware, (req, res) => {
 });
 
 // -------------------------------------------------------------
+// Local PC bridge
+//
+// The hosted Cloudflare dashboard calls these routes cross-origin when it
+// finds this server on the visitor's machine (http://127.0.0.1:<port>). They
+// let the hosted "Scrape Now" / "Autofill" buttons run on this PC. Access is
+// limited to the configured control-plane origin plus loopback, and an
+// optional shared token (LOCAL_BRIDGE_TOKEN).
+// -------------------------------------------------------------
+const BRIDGE_ALLOWED_ORIGINS = resolveAllowedOrigins({
+  workerUrl: process.env.WORKER_URL || "",
+  extra: process.env.BRIDGE_ALLOWED_ORIGINS || "",
+});
+const BRIDGE_TOKEN = process.env.LOCAL_BRIDGE_TOKEN || "";
+
+function bridgePingHandler(req, res) {
+  res.set("Cache-Control", "no-store");
+  res.json({
+    success: true,
+    app: BRIDGE_APP_ID,
+    ok: true,
+    local: true,
+    host: os.hostname(),
+    platform: process.platform,
+    version: process.env.npm_package_version || "1.0.0",
+    isScraping,
+    tokenRequired: Boolean(BRIDGE_TOKEN),
+    capabilities: ["scrape", "bb-scrape", "scrape-status", "autofill"],
+    time: new Date().toISOString(),
+  });
+}
+
+function bridgeScrapeStatusHandler(req, res) {
+  res.set("Cache-Control", "no-store");
+  res.json({ success: true, isScraping, logs: liveLogs, nextScheduledRunTime });
+}
+
+function bridgeAutofillLogsHandler(req, res) {
+  res.set("Cache-Control", "no-store");
+  res.json({ success: true, logs: autofillLogsHistory });
+}
+
+app.use((req, res, next) => {
+  if (!req.path.startsWith("/api/bridge")) return next();
+  const origin = String(req.headers.origin || "");
+  if (!isOriginAllowed(origin, BRIDGE_ALLOWED_ORIGINS)) {
+    return res
+      .status(403)
+      .json({ success: false, error: "Origin not allowed for the local bridge." });
+  }
+  applyBridgeCors(res, origin);
+  if (req.method === "OPTIONS") return res.sendStatus(204);
+  const isPing = req.path === "/api/bridge/ping" || req.path === "/api/bridge/ping/";
+  if (!isPing && !bridgeTokenMatches(req.headers["x-bridge-token"], BRIDGE_TOKEN)) {
+    return res.status(401).json({ success: false, error: "Invalid local bridge token." });
+  }
+  return next();
+});
+
+app.get("/api/bridge/ping", bridgePingHandler);
+app.post("/api/bridge/scrape", startScrapeHandler);
+app.post("/api/bridge/bb/scrape", startBBScrapeHandler);
+app.get("/api/bridge/scrape/status", bridgeScrapeStatusHandler);
+app.post("/api/bridge/autofill", autofillLaunchHandler);
+app.get("/api/bridge/autofill/logs", bridgeAutofillLogsHandler);
+
+// -------------------------------------------------------------
 // Protect all remaining /api/* routes with authMiddleware
 // -------------------------------------------------------------
 app.use("/api", authMiddleware);
+
+// Health endpoint for the local dashboard. Device pairing and the command
+// queue are provided by the Cloudflare Worker control plane, not this server.
+app.get("/api/health", (req, res) => {
+  res.json({
+    success: true,
+    ok: true,
+    d1: false,
+    r2: false,
+    agentsOnline: 0,
+    controlPlane: false,
+    local: true,
+    time: new Date().toISOString(),
+  });
+});
 
 // -------------------------------------------------------------
 // REST API Endpoints
@@ -397,6 +489,11 @@ app.get("/api/jobs", async (req, res) => {
   }
 });
 
+// Helper: escape user-entered Job IDs before embedding them in a RegExp.
+function escapeRegExp(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 // Helper: match notices against user's applied jobs and notify via email for new ones
 async function matchAndNotifyAppliedNotices(notices, notifyEmail = null) {
   const appliedJobs = await getAppliedJobs();
@@ -417,7 +514,7 @@ async function matchAndNotifyAppliedNotices(notices, notifyEmail = null) {
       const appJobId = String(app.jobId || "").trim().toLowerCase();
       if (appJobId && nJobId && appJobId === nJobId) return true;
       if (appJobId && appJobId.length >= 3) {
-        const re = new RegExp(`\\b${appJobId}\\b`, "i");
+        const re = new RegExp(`\\b${escapeRegExp(appJobId)}\\b`, "i");
         if (re.test(nTitle)) return true;
       }
       return false;
@@ -485,7 +582,7 @@ app.get("/api/bb/notices", async (req, res) => {
         const appJobId = String(app.jobId || "").trim().toLowerCase();
         if (appJobId && nJobId && appJobId === nJobId) return true;
         if (appJobId && appJobId.length >= 3) {
-          const re = new RegExp(`\\b${appJobId}\\b`, "i");
+          const re = new RegExp(`\\b${escapeRegExp(appJobId)}\\b`, "i");
           if (re.test(nTitle)) return true;
         }
         return false;
@@ -541,31 +638,36 @@ app.get("/api/bb/notices", async (req, res) => {
   }
 });
 
-// 2c. Applied Bank Jobs Management API
-app.get("/api/bb/applied-jobs", async (req, res) => {
-  try {
-    const appliedJobs = await getAppliedJobs();
-    const notices = await getNotices();
+// 2c. Applied Jobs Management API (bank/BB + Teletalk)
+async function enrichAppliedJobs(appliedJobs) {
+  const notices = await getNotices();
 
-    // Attach notice counts for each applied job
-    const enriched = appliedJobs.map((app) => {
-      const appJobId = String(app.jobId || "").trim().toLowerCase();
-      const matchingNotices = notices.filter((n) => {
-        const nJobId = String(n.jobId || "").trim().toLowerCase();
-        if (appJobId && nJobId && appJobId === nJobId) return true;
-        if (appJobId && appJobId.length >= 3 && n.title) {
-          return new RegExp(`\\b${appJobId}\\b`, "i").test(n.title);
-        }
-        return false;
-      });
-
-      return {
-        ...app,
-        noticesCount: matchingNotices.length,
-        latestNotice: matchingNotices[0] || null,
-      };
+  return appliedJobs.map((app) => {
+    const appJobId = String(app.jobId || "").trim().toLowerCase();
+    const matchingNotices = notices.filter((n) => {
+      const nJobId = String(n.jobId || "").trim().toLowerCase();
+      if (appJobId && nJobId && appJobId === nJobId) return true;
+      if (appJobId && appJobId.length >= 3 && n.title) {
+        return new RegExp(`\\b${escapeRegExp(appJobId)}\\b`, "i").test(n.title);
+      }
+      return false;
     });
 
+    return {
+      ...app,
+      noticesCount: matchingNotices.length,
+      latestNotice: matchingNotices[0] || null,
+    };
+  });
+}
+
+function isBankAppliedJob(app) {
+  return (app.source || "bb") !== "teletalk";
+}
+
+app.get("/api/applied-jobs", async (req, res) => {
+  try {
+    const enriched = await enrichAppliedJobs(await getAppliedJobs());
     res.json({
       success: true,
       count: enriched.length,
@@ -576,52 +678,139 @@ app.get("/api/bb/applied-jobs", async (req, res) => {
   }
 });
 
-app.post("/api/bb/applied-jobs", async (req, res) => {
+const handleSaveAppliedJob = async (req, res) => {
   try {
-    const { jobId, title, organization, rollNo, trackingNo, appliedDate, notes, sendEmailImmediately = true } = req.body;
+    const {
+      jobId,
+      title,
+      organization,
+      source = "teletalk",
+      applied = true,
+      paid = false,
+      rollNo,
+      trackingNo,
+      appliedDate,
+      notes,
+      sendEmailImmediately = true,
+    } = req.body || {};
+
     if (!jobId || !String(jobId).trim()) {
-      return res.status(400).json({ success: false, error: "Job ID code is required (e.g. 10225, 10226)" });
+      return res.status(400).json({ success: false, error: "Job ID is required." });
     }
 
+    const normalizedSource = String(source).toLowerCase() === "bb" ? "bb" : "teletalk";
+    const normalizedJobId =
+      normalizedSource === "bb"
+        ? String(jobId).trim().replace(/^BB[-_]/i, "")
+        : String(jobId).trim();
     const saved = await addOrUpdateAppliedJob({
-      jobId: String(jobId).trim(),
-      title: title || "Bank Job",
-      organization: organization || "Bangladesh Bank / BSCS",
+      jobId: normalizedJobId,
+      title: title || (normalizedSource === "bb" ? "Bank Job" : "Government Job"),
+      organization:
+        organization ||
+        (normalizedSource === "bb" ? "Bangladesh Bank / BSCS" : "Government Portal"),
       rollNo: rollNo || "",
       trackingNo: trackingNo || "",
       appliedDate: appliedDate || new Date().toISOString().split("T")[0],
       notes: notes || "",
+      source: normalizedSource,
+      applied: Boolean(applied),
+      paid: Boolean(paid),
     });
 
-    // Check existing notices for matches
-    const settings = await getSettings();
-    const notices = await getNotices();
-    const matchingNotices = notices.filter((n) => {
-      const nJobId = String(n.jobId || "").trim().toLowerCase();
-      const appJobId = String(saved.jobId).toLowerCase();
-      return nJobId === appJobId || (appJobId.length >= 3 && new RegExp(`\\b${appJobId}\\b`, "i").test(n.title || ""));
-    });
-
-    // If matches exist and email is requested, notify the most recent matching notice
+    // Bank applications: check existing exam/result notices for this Job ID.
+    let matchedNoticesCount = 0;
     let emailSent = false;
-    if (sendEmailImmediately && matchingNotices.length > 0) {
-      const latestNotice = matchingNotices[0];
-      const notifyRes = await notifyBankNotice(latestNotice, saved, settings.notifyEmail);
-      emailSent = notifyRes.success;
-      if (emailSent) {
-        const seenList = await getSeenNotices();
-        const noticeKey = `notice_${latestNotice.id || latestNotice.jobId}_${latestNotice.publishDate || ""}`;
-        seenList.push(noticeKey);
-        await saveSeenNotices(seenList);
+    if (normalizedSource === "bb") {
+      const settings = await getSettings();
+      const notices = await getNotices();
+      const matchingNotices = notices.filter((n) => {
+        const nJobId = String(n.jobId || "").trim().toLowerCase();
+        const appJobId = String(saved.jobId).toLowerCase();
+        return (
+          nJobId === appJobId ||
+          (appJobId.length >= 3 && new RegExp(`\\b${escapeRegExp(appJobId)}\\b`, "i").test(n.title || ""))
+        );
+      });
+      matchedNoticesCount = matchingNotices.length;
+
+      if (sendEmailImmediately && matchingNotices.length > 0) {
+        const latestNotice = matchingNotices[0];
+        const notifyRes = await notifyBankNotice(latestNotice, saved, settings.notifyEmail);
+        emailSent = notifyRes.success;
+        if (emailSent) {
+          const seenList = await getSeenNotices();
+          const noticeKey = `notice_${latestNotice.id || latestNotice.jobId}_${latestNotice.publishDate || ""}`;
+          seenList.push(noticeKey);
+          await saveSeenNotices(seenList);
+        }
       }
     }
 
     res.json({
       success: true,
-      message: `Applied job "${saved.title}" (Job ID: ${saved.jobId}) saved successfully!`,
+      message: `Application for "${saved.title}" (Job ID: ${saved.jobId}) saved.`,
       appliedJob: saved,
-      matchedNoticesCount: matchingNotices.length,
+      matchedNoticesCount,
       emailSent,
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+};
+
+app.post("/api/applied-jobs", handleSaveAppliedJob);
+app.post("/api/bb/applied-jobs", (req, res) => {
+  req.body = { ...(req.body || {}), source: "bb" };
+  return handleSaveAppliedJob(req, res);
+});
+
+app.patch("/api/applied-jobs/:id", async (req, res) => {
+  try {
+    const { applied, paid, rollNo, trackingNo, notes, title, organization } = req.body || {};
+    const updates = {};
+    if (applied !== undefined) updates.applied = Boolean(applied);
+    if (paid !== undefined) updates.paid = Boolean(paid);
+    if (rollNo !== undefined) updates.rollNo = rollNo;
+    if (trackingNo !== undefined) updates.trackingNo = trackingNo;
+    if (notes !== undefined) updates.notes = notes;
+    if (title !== undefined) updates.title = title;
+    if (organization !== undefined) updates.organization = organization;
+
+    if (updates.applied === false) {
+      await deleteAppliedJob(req.params.id);
+      return res.json({ success: true, removed: true, message: "Application removed." });
+    }
+
+    const updated = await updateAppliedJob(req.params.id, updates);
+    if (!updated) {
+      return res.status(404).json({ success: false, error: "Applied job not found." });
+    }
+    res.json({ success: true, message: "Application updated.", appliedJob: updated });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.delete("/api/applied-jobs/:id", async (req, res) => {
+  try {
+    await deleteAppliedJob(req.params.id);
+    res.json({ success: true, message: "Applied job removed." });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// Backwards-compatible bank-only routes (used by the BB notice board modal).
+app.get("/api/bb/applied-jobs", async (req, res) => {
+  try {
+    const appliedJobs = (await getAppliedJobs()).filter(isBankAppliedJob);
+    const enriched = await enrichAppliedJobs(appliedJobs);
+
+    res.json({
+      success: true,
+      count: enriched.length,
+      appliedJobs: enriched,
     });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
@@ -670,8 +859,8 @@ app.post("/api/bb/notices/notify-test", async (req, res) => {
 });
 
 // 3. Trigger manual scrape
-app.post("/api/scrape", async (req, res) => {
-  const { dryRun = false, ignoreSeen = false } = req.body;
+async function startScrapeHandler(req, res) {
+  const { dryRun = false, ignoreSeen = false } = req.body || {};
   if (isScraping) {
     return res.status(409).json({ success: false, message: "Scraper is currently already running." });
   }
@@ -682,10 +871,11 @@ app.post("/api/scrape", async (req, res) => {
   });
 
   res.json({ success: true, message: `Scraper launched in ${dryRun ? 'dry-run' : 'live'} mode.` });
-});
+}
+app.post("/api/scrape", startScrapeHandler);
 
 // 3b. Bangladesh Bank On-Demand Scrape
-app.post("/api/bb/scrape", async (req, res) => {
+async function startBBScrapeHandler(req, res) {
   if (isScraping) {
     return res.status(409).json({ success: false, message: "Full scraper is currently running. Please wait." });
   }
@@ -760,7 +950,8 @@ app.post("/api/bb/scrape", async (req, res) => {
 
   scrapePromise.catch((e) => console.error("[BB Scrape Unhandled]:", e));
   res.json({ success: true, message: "Bangladesh Bank scraper launched." });
-});
+}
+app.post("/api/bb/scrape", startBBScrapeHandler);
 
 // 4. Scrape status & live logs
 app.get("/api/scrape/status", (req, res) => {
@@ -967,9 +1158,9 @@ app.get("/api/autofill/logs", (req, res) => {
 });
 
 // 12. Launch Autofill Script with live terminal streaming
-app.post("/api/autofill/launch", async (req, res) => {
+async function autofillLaunchHandler(req, res) {
   try {
-    const { url, postTitle } = req.body;
+    const { url, postTitle } = req.body || {};
     const nodeExe = process.execPath;
     const scriptPath = path.join(__dirname, "scripts", "autofill.mjs");
 
@@ -1021,7 +1212,8 @@ app.post("/api/autofill/launch", async (req, res) => {
     console.error("[Autofill Launch Exception]:", err);
     res.status(500).json({ success: false, error: err.message });
   }
-});
+}
+app.post("/api/autofill/launch", autofillLaunchHandler);
 
 // 13. Profile Page Route & API Endpoints
 app.get("/profile", (req, res) => {
@@ -1029,7 +1221,7 @@ app.get("/profile", (req, res) => {
 });
 
 // Get current profile (or null if empty/new) + example schema
-app.get("/api/profile", async (req, res) => {
+app.get("/api/profile", authMiddleware, async (req, res) => {
   try {
     const userEmail = req.user?.email || req.query?.email || null;
     const profile = await getProfile(userEmail);
@@ -1047,7 +1239,7 @@ app.get("/api/profile", async (req, res) => {
 });
 
 // Save / Update profile.json
-app.post("/api/profile", async (req, res) => {
+app.post("/api/profile", authMiddleware, async (req, res) => {
   try {
     const profileData = req.body;
     if (!profileData || typeof profileData !== "object") {
@@ -1073,7 +1265,7 @@ app.post("/api/profile", async (req, res) => {
 });
 
 // Delete / Clear profile
-app.delete("/api/profile", async (req, res) => {
+app.delete("/api/profile", authMiddleware, async (req, res) => {
   try {
     const userEmail = req.user?.email || null;
     await deleteProfile(userEmail);
@@ -1089,7 +1281,7 @@ app.delete("/api/profile", async (req, res) => {
 });
 
 // Load Example Profile template
-app.post("/api/profile/load-example", async (req, res) => {
+app.post("/api/profile/load-example", authMiddleware, async (req, res) => {
   try {
     const example = await getProfileExample();
     if (!example) {
@@ -1105,182 +1297,77 @@ app.post("/api/profile/load-example", async (req, res) => {
   }
 });
 
-// 14. Get instant In-Browser Bookmarklet code for current profile
-app.get("/api/autofill/bookmarklet", async (req, res) => {
-  try {
-    const profileRaw = await getProfile();
-    if (!profileRaw) {
-      return res.status(404).json({ success: false, message: "config/profile.json not found." });
-    }
-
-    const jsCode = `(function(){
-      var p = ${JSON.stringify(profileRaw)};
-      function setVal(sel, val) {
-        if (val === undefined || val === null || val === '') return;
-        var el = document.querySelector(sel);
-        if (!el) return;
-        el.value = val;
-        el.dispatchEvent(new Event('input', { bubbles: true }));
-        el.dispatchEvent(new Event('change', { bubbles: true }));
-        el.style.backgroundColor = '#ecfdf5';
-      }
-      function selectFuzzy(sel, wanted) {
-        if (!wanted) return;
-        var el = document.querySelector(sel);
-        if (!el) return;
-        var target = String(wanted).toLowerCase().replace(/[^a-z0-9]/g, '');
-        for (var i = 0; i < el.options.length; i++) {
-          var optText = el.options[i].text.toLowerCase().replace(/[^a-z0-9]/g, '');
-          if (optText === target || optText.indexOf(target) !== -1 || target.indexOf(optText) !== -1) {
-            el.selectedIndex = i;
-            el.dispatchEvent(new Event('change', { bubbles: true }));
-            el.style.backgroundColor = '#ecfdf5';
-            break;
-          }
-        }
-      }
-      function setRevealed(selSelect, selInput, val) {
-        var sel = document.querySelector(selSelect);
-        if (!sel) return;
-        if (val) {
-          selectFuzzy(selSelect, 'Yes');
-          setTimeout(function() { setVal(selInput, val); }, 300);
-        } else {
-          selectFuzzy(selSelect, 'No');
-        }
-      }
-
-      // Basic Information
-      setVal('#name', p.name_en);
-      setVal('#name_bn', p.name_bn);
-      setVal('#father', p.father_en);
-      setVal('#father_bn', p.father_bn);
-      setVal('#mother', p.mother_en);
-      setVal('#mother_bn', p.mother_bn);
-      setVal('#dob', p.dob);
-      selectFuzzy('#nationality', p.nationality);
-      selectFuzzy('#religion', p.religion);
-      selectFuzzy('#gender', p.gender);
-      selectFuzzy('#marital_status', p.marital_status);
-      setRevealed('#nid', '#nid_no', p.national_id);
-      setRevealed('#breg', '#breg_no', p.birth_registration);
-      setRevealed('#passport', '#passport_no', p.passport_id);
-      setVal('#mobile', p.mobile);
-      setVal('#confirm_mobile', p.mobile);
-      setVal('#email', p.email);
-      selectFuzzy('#quota', p.quota);
-      selectFuzzy('#dep_status', p.departmental_status);
-
-      // Present Address
-      if (p.present_address) {
-        setVal('#present_careof', p.present_address.care_of);
-        setVal('#present_village', p.present_address.village_road_house);
-        setVal('#present_post', p.present_address.post_office);
-        setVal('#present_postcode', p.present_address.post_code);
-        selectFuzzy('#present_district', p.present_address.district);
-        setTimeout(function() { selectFuzzy('#present_upazila', p.present_address.upazila); }, 600);
-      }
-
-      // Permanent Address
-      if (p.permanent_address) {
-        setVal('#permanent_careof', p.permanent_address.care_of);
-        setVal('#permanent_village', p.permanent_address.village_road_house);
-        setVal('#permanent_post', p.permanent_address.post_office);
-        setVal('#permanent_postcode', p.permanent_address.post_code);
-        selectFuzzy('#permanent_district', p.permanent_address.district);
-        setTimeout(function() { selectFuzzy('#permanent_upazila', p.permanent_address.upazila); }, 600);
-      }
-
-      // SSC
-      if (p.ssc) {
-        selectFuzzy('#ssc_exam', p.ssc.examination);
-        setTimeout(function() {
-          selectFuzzy('#ssc_group', p.ssc.group);
-          setVal('#ssc_roll', p.ssc.roll);
-          selectFuzzy('#ssc_board', p.ssc.board);
-          selectFuzzy('#ssc_result_type', 'GPA(out of 5)');
-          setTimeout(function() { setVal('#ssc_result', p.ssc.gpa); }, 300);
-          selectFuzzy('#ssc_year', p.ssc.year);
-        }, 400);
-      }
-
-      // HSC
-      if (p.hsc) {
-        selectFuzzy('#hsc_exam', p.hsc.examination);
-        setTimeout(function() {
-          selectFuzzy('#hsc_group', p.hsc.group);
-          setVal('#hsc_roll', p.hsc.roll);
-          selectFuzzy('#hsc_board', p.hsc.board);
-          selectFuzzy('#hsc_result_type', 'GPA(out of 5)');
-          setTimeout(function() { setVal('#hsc_result', p.hsc.gpa); }, 300);
-          selectFuzzy('#hsc_year', p.hsc.year);
-        }, 700);
-      }
-
-      // Graduation
-      if (p.graduation) {
-        selectFuzzy('#gra_exam', p.graduation.examination);
-        setTimeout(function() {
-          selectFuzzy('#gra_institute', p.graduation.institute);
-          setTimeout(function() {
-            selectFuzzy('#gra_subject', p.graduation.subject);
-            selectFuzzy('#gra_year', p.graduation.year);
-            selectFuzzy('#gra_duration', p.graduation.duration + ' Years');
-            selectFuzzy('#gra_result_type', 'CGPA(out of 4)');
-            setTimeout(function() { setVal('#gra_result', p.graduation.gpa); }, 300);
-          }, 600);
-        }, 900);
-      }
-
-      // Other Qualifications (Computer Skills etc.)
-      document.querySelectorAll('select').forEach(function(sel) {
-        var row = sel.closest('tr') || sel.closest('div') || sel.parentElement;
-        var txt = ((row ? row.innerText : '') + ' ' + (sel.id || '') + ' ' + (sel.name || '')).toLowerCase();
-        if (/computer|skill|proficiency|ict|training|ms office/i.test(txt)) {
-          for (var i = 0; i < sel.options.length; i++) {
-            if (/yes|1|হ্যাঁ/i.test(sel.options[i].text) || /yes|1/i.test(sel.options[i].value)) {
-              sel.selectedIndex = i;
-              sel.dispatchEvent(new Event('change', { bubbles: true }));
-              sel.style.backgroundColor = '#ecfdf5';
-              break;
-            }
-          }
-        }
-      });
-
-      // Declaration Checkbox
-      var chk = document.querySelector('#agree, #declaration, #info_yes, input[name="agree"], input[name="declaration"], input[name="info_yes"]');
-      if (!chk) {
-        var cbs = document.querySelectorAll('input[type="checkbox"]');
-        for (var c = 0; c < cbs.length; c++) {
-          var pTxt = (cbs[c].closest('tr, div, p, fieldset') || cbs[c].parentElement).innerText;
-          if (/declare|declaration|knowledge and belief|correct, true/i.test(pTxt)) {
-            chk = cbs[c];
-            break;
-          }
-        }
-        if (!chk && cbs.length > 0) chk = cbs[cbs.length - 1];
-      }
-      if (chk) {
-        chk.checked = true;
-        chk.dispatchEvent(new Event('click', { bubbles: true }));
-        chk.dispatchEvent(new Event('change', { bubbles: true }));
-      }
-
-      alert('✨ Form filled from profile.json! Computer skills selected and declaration ticked. Please solve CAPTCHA and submit.');
-    })();`;
-
-    const bookmarkletUrl = `javascript:${encodeURIComponent(jsCode)}`;
-    res.json({
-      success: true,
-      bookmarkletUrl,
-      rawJs: jsCode,
-      profileName: profileRaw.name_en,
-    });
-  } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
-  }
+// 14. Bookmarklet export removed for security. The old endpoint embedded the
+// complete local profile in a javascript: URL.
+app.get("/api/autofill/bookmarklet", (req, res) => {
+  res.status(410).json({
+    success: false,
+    code: "bookmarklet_removed",
+    message: "Bookmarklet autofill was removed for security. Use the paired PC.",
+  });
 });
+
+// ── Background push of every local store to the Cloudflare Worker ──────────
+const CLOUD_SYNC_FILES = [
+  "data/jobs.json",
+  "data/bb-notices.json",
+  "data/scrape-history.json",
+  "data/applied-jobs.json",
+  "data/seen-jobs.json",
+  "data/seen-notices.json",
+  "config/keywords.json",
+  "data/settings.json",
+];
+
+async function cloudFingerprint() {
+  const parts = [];
+  for (const relative of CLOUD_SYNC_FILES) {
+    try {
+      const stat = await fs.stat(path.join(__dirname, relative));
+      parts.push(`${stat.size}:${stat.mtimeMs}`);
+    } catch {
+      parts.push("missing");
+    }
+  }
+  return parts.join("|");
+}
+
+function startCloudSync() {
+  const { server, token, email } = resolveSyncConfig();
+  if (!server || !token) {
+    console.log(
+      "[CloudSync] Disabled — set WORKER_URL and INGEST_TOKEN in .env to push data to Cloudflare."
+    );
+    return;
+  }
+
+  const minutes = Math.max(1, Number(process.env.CLOUD_SYNC_INTERVAL_MINUTES) || 5);
+  let busy = false;
+  let lastFingerprint = "";
+
+  const run = async (reason) => {
+    if (busy) return;
+    const fingerprint = await cloudFingerprint();
+    if (reason !== "startup" && fingerprint === lastFingerprint) return;
+    busy = true;
+    try {
+      const result = await pushSnapshot({ server, token, email });
+      lastFingerprint = fingerprint;
+      console.log(
+        `[CloudSync] ${reason}: ${result.jobs} jobs, ${result.appliedJobs} applied, ` +
+          `${result.seenJobs} seen → ${server}`
+      );
+    } catch (err) {
+      console.warn(`[CloudSync] ${reason} failed: ${err.message}`);
+    } finally {
+      busy = false;
+    }
+  };
+
+  run("startup");
+  setInterval(() => run("interval"), minutes * 60 * 1000);
+  console.log(`[CloudSync] Enabled: checks every ${minutes}m → ${server}`);
+}
 
 // Start Server
 async function bootstrap() {
@@ -1309,7 +1396,8 @@ async function bootstrap() {
     }
   }
 
-  app.listen(PORT, async () => {
+  const HOST = process.env.HOST || "127.0.0.1";
+app.listen(PORT, HOST, async () => {
     const railwayDomain = process.env.RAILWAY_PUBLIC_DOMAIN;
     const publicUrl = railwayDomain ? `https://${railwayDomain}` : `http://localhost:${PORT}`;
     console.log(`====================================================`);
@@ -1320,6 +1408,7 @@ async function bootstrap() {
     }
     console.log(`====================================================`);
     await initScheduler();
+    startCloudSync();
   });
 }
 

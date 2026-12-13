@@ -7,6 +7,9 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="mobile-web-app-capable" content="yes">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/icons/icon-180.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png">
   <title>Teletalk Job Notifier — Control Dashboard</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -32,8 +35,17 @@
       <div class="nav-controls">
         <div class="status-pill" id="schedulerStatusPill">
           <span class="status-dot green"></span>
-          <span id="schedulerStatusText">Auto-Scan: Every 6h (GitHub)</span>
+          <span id="schedulerStatusText">Auto-Scan: checking...</span>
         </div>
+
+        <div class="status-pill" id="bridgeStatusPill" title="Whether the local helper that can run Playwright is running on this PC">
+          <span class="status-dot"></span>
+          <span id="bridgeStatusText">This PC: checking...</span>
+        </div>
+
+        <button class="btn btn-secondary" id="btnInstallApp" style="display: none;" title="Install this dashboard as an app">
+          Install app
+        </button>
 
         <button class="btn btn-primary btn-header-scrape" id="btnScrapeNow" title="Run live scraper right now and send email alerts for new matching jobs">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>
@@ -50,6 +62,11 @@
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>
             <span>👤 Profile Info</span>
             <span class="badge-count" id="navProfileBadge" style="background: rgba(16, 185, 129, 0.15); color: #10b981; border: 1px solid rgba(16, 185, 129, 0.3);">Active</span>
+          </a>
+
+          <a href="/devices.html" class="btn btn-secondary" id="btnNavDevices" title="Pair local agents, monitor the command queue, and install the phone PWA">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg>
+            <span>Devices</span>
           </a>
 
           <button class="btn btn-secondary" id="btnOpenKeywords" title="Manage monitored target job titles">
@@ -250,6 +267,9 @@
             <button class="tab-btn" data-filter="unmatched">
               📁 Other Roles (<span id="tabCountOther">0</span>)
             </button>
+            <button class="tab-btn tab-applied" data-filter="applied">
+              ✅ My Applications (<span id="tabCountApplied">0</span>)
+            </button>
             <button class="tab-btn tab-bb" data-filter="bb">
               🏦 BB Jobs (<span id="tabCountBB">0</span>)
             </button>
@@ -352,17 +372,15 @@
 
           <!-- Secondary Alternative: Bookmarklet & CLI Command -->
           <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px; margin-top: 8px;">
-            <div class="settings-group" style="margin-bottom: 0;">
-              <h5 style="font-size: 12px; color: #a5b4fc; margin-bottom: 8px; font-weight: 700;">📌 Alternative: Browser Bookmarklet</h5>
-              <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
-                <a id="linkBookmarklet" href="#" class="btn btn-secondary btn-sm" style="font-weight: 700;" title="Drag to Bookmarks Bar">
-                  📌 Autofill Bookmarklet
-                </a>
-                <button class="btn btn-secondary btn-sm" id="btnCopyBookmarkletScript">Copy Script</button>
-              </div>
+                        <div class="settings-group" style="margin-bottom: 0;">
+              <h5 style="font-size: 12px; color: #a5b4fc; margin-bottom: 8px; font-weight: 700;">Secure autofill</h5>
+              <p style="font-size: 11.5px; line-height: 1.5; color: #94a3b8; margin: 0;">
+                The old bookmarklet was removed because it embedded your profile. Use the paired PC
+                or the server-side terminal above; your profile stays encrypted on the server.
+              </p>
             </div>
 
-            <div class="settings-group" style="margin-bottom: 0;">
+<div class="settings-group" style="margin-bottom: 0;">
               <h5 style="font-size: 12px; color: #a5b4fc; margin-bottom: 8px; font-weight: 700;">💻 Alternative: Manual Terminal CLI</h5>
               <div style="display: flex; gap: 6px;">
                 <input type="text" id="inputAutofillCliCommand" readonly style="font-family: 'JetBrains Mono', monospace; font-size: 10.5px; color: #a5b4fc; background: rgba(0,0,0,0.5); padding: 4px 8px; flex: 1;">
@@ -816,7 +834,11 @@
                   <label for="appliedInputTracking">Tracking ID / Serial (Optional)</label>
                   <input type="text" id="appliedInputTracking" placeholder="e.g. BB-10225-7890">
                 </div>
-                <div class="form-field" style="display: flex; flex-direction: column; justify-content: flex-end;">
+                <div class="form-field" style="display: flex; flex-direction: column; justify-content: flex-end; gap: 8px;">
+                  <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 12.5px; color: var(--text-muted); margin: 0;">
+                    <input type="checkbox" id="appliedInputPaid" style="width: 16px; height: 16px; accent-color: #f59e0b;">
+                    Application fee paid
+                  </label>
                   <button type="submit" class="btn btn-gold" id="btnAddAppliedJobSubmit" style="height: 38px; font-weight: 700;">
                     ➕ Save & Start Tracking
                   </button>
@@ -880,6 +902,15 @@
               <div class="tile-info">
                 <div class="tile-name">Profile Info</div>
                 <div class="tile-desc">NID, Education & Autofill config</div>
+              </div>
+              <span class="tile-arrow">↗</span>
+            </a>
+
+            <a href="/devices.html" class="drawer-tile" id="mDrawerBtnDevices">
+              <div class="tile-icon cyan">🖥️</div>
+              <div class="tile-info">
+                <div class="tile-name">Devices & Agents</div>
+                <div class="tile-desc">Pair phone, PC & home server</div>
               </div>
               <span class="tile-arrow">↗</span>
             </a>
@@ -977,11 +1008,97 @@
       </button>
     </nav>
 
+    <!-- Generic Confirmation Popup -->
+    <div class="modal-backdrop" id="modalConfirm" style="display: none;">
+      <div class="modal-card confirm-modal" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
+        <div class="modal-header">
+          <h3 id="confirmTitle">Please confirm</h3>
+          <button class="btn-close" id="btnConfirmClose" aria-label="Close">&times;</button>
+        </div>
+        <div class="modal-body">
+          <p class="confirm-message" id="confirmMessage"></p>
+        </div>
+        <div class="modal-footer">
+          <button class="btn btn-secondary" id="btnConfirmCancel">Cancel</button>
+          <button class="btn btn-primary" id="btnConfirmOk">Confirm</button>
+        </div>
+      </div>
+    </div>
+
     <!-- Toast Notification Popup -->
     <div class="toast-container" id="toastContainer"></div>
 
   </div>
 
+    <!-- Local PC helper modal -->
+    <div class="modal-backdrop" id="modalLocalBridge" style="display: none;">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h3>🖥️ Run this task on your PC</h3>
+          <button class="btn-close" id="btnLocalBridgeClose">&times;</button>
+        </div>
+        <div class="modal-body">
+          <p id="localBridgeReason" style="margin-bottom: 12px;">
+            The local helper lets the hosted dashboard run Playwright on this PC.
+            If your browser asks to connect to a device on your local network,
+            click <strong>Allow</strong>.
+          </p>
+          <ol style="margin: 0 0 14px 18px; line-height: 1.7; font-size: 14px;">
+            <li>Download <a href="/downloads/install-local-helper.ps1" download style="color: var(--accent, #38bdf8);">install-local-helper.ps1</a>.</li>
+            <li>Right-click it → <strong>Run with PowerShell</strong>, or run:<br>
+              <code style="font-size: 12px;">powershell -ExecutionPolicy Bypass -File .\install-local-helper.ps1</code>
+            </li>
+            <li>It installs Node.js if missing, sets up the app, and starts the helper on <code>127.0.0.1:3000</code>.</li>
+            <li>Return to this page and click <strong>Retry</strong>.</li>
+          </ol>
+          <p style="font-size: 12px; color: var(--text-dim); margin-bottom: 14px;">
+            The helper runs only on this machine and only accepts requests from your
+            dashboard origin. Nothing is installed silently by the browser.
+          </p>
+          <p style="font-size: 12px; color: var(--text-dim); margin-bottom: 14px;">
+            Fresh PC? <a href="/downloads/start-agent.cmd" download style="color: var(--accent, #38bdf8);">Download the one-click agent launcher</a>.
+            It installs Node.js, dependencies, and Chromium, pairs the PC, and starts the
+            background agent automatically at login.
+          </p>
+          <div class="modal-actions" style="display: flex; gap: 10px; justify-content: flex-end;">
+            <button class="btn btn-secondary" onclick="document.getElementById('modalLocalBridge').style.display='none'">Later</button>
+            <button class="btn btn-primary" id="btnLocalBridgeRetry">Retry</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Phone/tablet controller modal -->
+    <div class="modal-backdrop" id="modalMobileDispatch" style="display: none;">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h3>📱 Run on your paired PC</h3>
+          <button class="btn-close" id="btnMobileClose">&times;</button>
+        </div>
+        <div class="modal-body">
+          <p id="mobileDispatchReason" style="margin-bottom: 12px;">
+            Phones and tablets act as a controller. Scans and autofill run on a paired PC or home server.
+          </p>
+          <p style="font-size: 13px; color: var(--text-dim); margin-bottom: 14px;">
+            Pair a PC once from the Devices page. After that, buttons here queue the job and the PC runs it,
+            even when this phone is on mobile data.
+          </p>
+          <div class="modal-actions" style="display: flex; gap: 10px; justify-content: flex-end; flex-wrap: wrap;">
+            <button class="btn btn-secondary" id="btnMobileOpenDevices">Devices &amp; pairing</button>
+            <button class="btn btn-secondary" id="btnMobileClose2">Later</button>
+            <button class="btn btn-primary" id="btnMobileQueue">Queue anyway</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
   <script src="app.js"></script>
+  <script>
+    if ("serviceWorker" in navigator) {
+      window.addEventListener("load", function () {
+        navigator.serviceWorker.register("/sw.js").catch(function () {});
+      });
+    }
+  </script>
 </body>
 </html>

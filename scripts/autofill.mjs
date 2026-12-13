@@ -67,14 +67,14 @@ let previewFinalAttempted = false;
 // ── Multi-provider AI cascade (Gemini → Groq → Cloudflare → OpenRouter) ──
 const OPENROUTER_API_KEY = process.env.OPENROUTER_API_KEY || "";
 const GROQ_API_KEY = process.env.GROQ_API_KEY || "";
-const CF_ACCOUNT_ID = process.env.CF_ACCOUNT_ID || "";
-const CF_API_TOKEN = process.env.CF_API_TOKEN || "";
+const CF_ACCOUNT_ID = process.env.CLOUDFLARE_AI_ACCOUNT_ID || process.env.CF_ACCOUNT_ID || "";
+const CF_API_TOKEN = process.env.CLOUDFLARE_AI_API_TOKEN || process.env.CF_API_TOKEN || "";
 
 const hasAnyAI = Boolean(
   (process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim()) ||
   (process.env.OPENROUTER_API_KEY && process.env.OPENROUTER_API_KEY.trim()) ||
   (process.env.GROQ_API_KEY && process.env.GROQ_API_KEY.trim()) ||
-  (process.env.CF_ACCOUNT_ID && process.env.CF_API_TOKEN)
+  (CF_ACCOUNT_ID && CF_API_TOKEN)
 );
 
 async function loadProfile() {
@@ -1096,7 +1096,7 @@ async function smartNavigate(page, context, targetPost) {
     process.env.GEMINI_API_KEY ||
     process.env.GROQ_API_KEY ||
     process.env.OPENROUTER_API_KEY ||
-    (process.env.CF_ACCOUNT_ID && process.env.CF_API_TOKEN)
+    (CF_ACCOUNT_ID && CF_API_TOKEN)
   );
   if (hasAnyAI) {
     console.log(`[🤖 AI Brain] Standard automation finished — engaging AI Vision Brain (multi-provider cascade)...`);

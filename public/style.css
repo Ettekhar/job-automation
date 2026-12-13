@@ -156,6 +156,7 @@ body {
 }
 .status-dot.green { background: var(--emerald); box-shadow: 0 0 8px var(--emerald); }
 .status-dot.yellow { background: var(--amber); box-shadow: 0 0 8px var(--amber); }
+.status-dot.blue { background: #38bdf8; box-shadow: 0 0 8px #38bdf8; }
 
 .badge-count {
   display: inline-flex;
@@ -661,6 +662,7 @@ body {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
   gap: 10px;
   margin-bottom: 10px;
 }
@@ -869,6 +871,24 @@ body {
   font-size: 12.5px;
   color: var(--text-muted);
   margin-bottom: 14px;
+}
+
+/* Confirmation popup */
+.confirm-modal { max-width: 430px; }
+.confirm-message {
+  font-size: 14px;
+  line-height: 1.65;
+  color: var(--text-main);
+  white-space: pre-line;
+}
+.btn-danger {
+  background: linear-gradient(135deg, #f43f5e 0%, #be123c 100%);
+  color: #ffffff;
+  border: none;
+  font-weight: 700;
+}
+.btn-danger:hover {
+  background: linear-gradient(135deg, #fb7185 0%, #e11d48 100%);
 }
 
 /* Keywords Tags */
@@ -1801,6 +1821,76 @@ body {
 }
 
 /* ========================================================================== */
+/* APPLIED / PAID TRACKING                                                    */
+/* ========================================================================== */
+.status-pill-applied,
+.status-pill-paid,
+.status-pill-unpaid {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  white-space: nowrap;
+}
+
+.status-pill-applied {
+  background: rgba(16, 185, 129, 0.15);
+  color: #34d399;
+  border: 1px solid rgba(16, 185, 129, 0.4);
+}
+
+.status-pill-paid {
+  background: rgba(56, 189, 248, 0.15);
+  color: #38bdf8;
+  border: 1px solid rgba(56, 189, 248, 0.4);
+}
+
+.status-pill-unpaid {
+  background: rgba(148, 163, 184, 0.12);
+  color: #94a3b8;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+}
+
+.btn-applied {
+  background: rgba(16, 185, 129, 0.15);
+  color: #34d399;
+  border: 1px solid rgba(16, 185, 129, 0.45);
+  font-weight: 700;
+}
+.btn-applied:hover {
+  background: rgba(16, 185, 129, 0.28);
+  color: #ffffff;
+}
+
+.btn-paid {
+  background: rgba(56, 189, 248, 0.15);
+  color: #38bdf8;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  font-weight: 700;
+}
+.btn-paid:hover {
+  background: rgba(56, 189, 248, 0.28);
+  color: #ffffff;
+}
+
+.applied-record-card {
+  border-left: 4px solid #10b981;
+}
+.applied-record-card.is-paid {
+  border-left-color: #38bdf8;
+}
+
+.tab-applied.active {
+  border-color: rgba(16, 185, 129, 0.55);
+  color: #34d399;
+}
+
+/* ========================================================================== */
 /* APPLIED JOBS FORM RESPONSIVE GRID                                         */
 /* ========================================================================== */
 .applied-jobs-form-grid {
@@ -2187,6 +2277,18 @@ body {
     width: 32px;
     height: 32px;
   }
+
+  /* Let the full filter bar wrap instead of overflowing mid-size screens. */
+  .filter-tabs {
+    flex-wrap: wrap;
+    overflow-x: visible;
+    width: 100%;
+  }
+
+  .tab-btn {
+    flex: 1 1 auto;
+    text-align: center;
+  }
 }
 
 /* Phones & Small Devices (max-width: 768px) */
@@ -2304,10 +2406,8 @@ body {
   }
 
   .filter-tabs {
-    overflow-x: auto;
-    scrollbar-width: none;
-    -webkit-overflow-scrolling: touch;
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
+    overflow-x: visible;
     width: 100%;
     padding: 4px;
     gap: 4px;
@@ -2317,9 +2417,10 @@ body {
   }
 
   .tab-btn {
-    padding: 6px 11px;
-    font-size: 12px;
-    flex-shrink: 0;
+    flex: 1 1 auto;
+    padding: 6px 9px;
+    font-size: 11.5px;
+    text-align: center;
   }
 
   .search-box {
@@ -2372,6 +2473,20 @@ body {
     padding: 11px 12px;
     font-size: 13px;
     font-weight: 700;
+  }
+
+  /* Tracked bank application rows stack cleanly on narrow screens */
+  .applied-job-card {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+  .applied-job-card > div:last-child {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
+  .applied-job-card > div:last-child .btn {
+    flex: 1 1 auto;
   }
 
   /* Terminal on Mobile */
@@ -2484,15 +2599,13 @@ body {
 
   .notice-filter-tabs-wrapper {
     width: 100%;
-    overflow: hidden;
+    overflow: visible;
   }
 
   .notice-filter-tabs {
     display: flex;
-    overflow-x: auto;
-    scrollbar-width: none;
-    -webkit-overflow-scrolling: touch;
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
+    overflow-x: visible;
     width: 100%;
     padding: 2px 2px 6px 2px;
     gap: 6px;
@@ -2502,10 +2615,12 @@ body {
   }
 
   .notice-filter-tabs .btn {
-    flex-shrink: 0;
+    flex: 1 1 auto;
     font-size: 11px;
     padding: 6px 11px;
     border-radius: 20px;
+    text-align: center;
+    justify-content: center;
   }
 
   .notice-search-box {
@@ -2690,11 +2805,24 @@ body {
     font-size: 15px;
   }
   .stats-grid {
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 6px;
   }
   .stat-card {
-    padding: 10px;
+    padding: 9px;
+    gap: 8px;
+    min-width: 0;
+  }
+  .stat-data {
+    min-width: 0;
+  }
+  .stat-icon {
+    width: 32px;
+    height: 32px;
+  }
+  .stat-label {
+    font-size: 10px;
+    letter-spacing: 0.2px;
   }
   .stat-value {
     font-size: 16px;
@@ -2764,19 +2892,108 @@ body {
    The old box was locked at 90px tall with 11px text, which made live logs
    unreadable on desktop and mobile. It now scales with the viewport and can
    be dragged taller with the resize handle. */
+.inline-terminal-wrap {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  margin-top: 12px;
+}
+.inline-terminal-box {
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
+  background: #020617;
+  border: 1px solid #1e293b;
+  border-left: 3px solid #38bdf8;
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11.5px;
+}
+.inline-terminal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-bottom: 6px;
+  margin-bottom: 6px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+.inline-terminal-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #38bdf8;
+  font-weight: 700;
+  font-size: 10px;
+  letter-spacing: 0.4px;
+}
+.inline-terminal-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #10b981;
+}
+.inline-terminal-status {
+  color: #64748b;
+  font-size: 9.5px;
+  font-weight: 700;
+}
+.inline-term-pill {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 3px 8px;
+  border-radius: 5px;
+  background: rgba(56, 189, 248, 0.1);
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  color: #38bdf8;
+  font-size: 10px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .inline-term-text {
-  min-height: 240px;
+  min-height: 200px;
   max-height: 48vh;
   overflow-y: auto;
   resize: vertical;
+  color: #cbd5e1;
   font-size: 12px;
   line-height: 1.6;
   padding: 4px 2px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+/* Long terminal lines or URLs must never widen the card grid on phones. */
+.jobs-grid > *,
+.job-card,
+.card-actions,
+.card-actions > * {
+  min-width: 0;
 }
 @media (max-width: 640px) {
+  .inline-terminal-box {
+    padding: 9px 10px;
+    font-size: 11px;
+  }
   .inline-term-text {
-    min-height: 300px;
-    max-height: 62vh;
-    font-size: 12.5px;
+    min-height: 180px;
+    max-height: 60vh;
+    font-size: 12px;
+  }
+
+  /* 16px prevents iOS Safari from zooming the page when a field is focused. */
+  #inputSearchJobs,
+  input[data-priority],
+  body .device-actions input[type="number"],
+  .modal-card input,
+  .modal-card select,
+  .modal-card textarea {
+    font-size: 16px;
   }
 }

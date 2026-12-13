@@ -6,6 +6,28 @@ compatibility_flags = ["nodejs_compat"]
 [assets]
 directory = "./public"
 binding = "ASSETS"
+# Always let the Worker control API handle /api/*; otherwise stale static
+# files like public/api/overview would be served instead of live D1 data.
+run_worker_first = ["/api/*"]
+
+# Existing Cloudflare D1 database used by the live Worker.
+[[d1_databases]]
+binding = "DB"
+database_name = "job-automation-db"
+database_id = "64c63a31-12db-4dce-8220-7cbdd8a14cce"
+
+# R2 is not enabled on this account yet. Screenshots will report
+# "R2 bucket is not configured"; scans and sync still work.
+# [[r2_buckets]]
+# binding = "BUCKET"
+# bucket_name = "job-automation"
+
+[triggers]
+crons = [
+  "45 23,5,11,17 * * *",
+  "0 0,6,12,18 * * *",
+  "*/5 * * * *"
+]
 
 [browser]
 binding = "MYBROWSER"
@@ -14,4 +36,4 @@ binding = "MYBROWSER"
 binding = "AI"
 
 [vars]
-ALLOWED_EMAILS = ""
+ALLOWED_EMAILS = "taion16240@gmail.com"

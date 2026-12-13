@@ -24,7 +24,13 @@ window.fetch = async function (input, init) {
   const res = await __nativeFetch(input, init);
   try {
     const url = typeof input === "string" ? input : (input && input.url) || "";
-    if (res.status === 401 && url.includes("/api/") && !url.includes("/api/auth/")) {
+    const isLocalBridge = url.includes("://127.0.0.1") || url.includes("://localhost");
+    if (
+      res.status === 401 &&
+      url.includes("/api/") &&
+      !url.includes("/api/auth/") &&
+      !isLocalBridge
+    ) {
       window.location.href = "/login.html";
     }
   } catch (_) {}
@@ -68,6 +74,386 @@ async function apiFetch(url, options = {}) {
   return res;
 }
 
+// ---------------------------------------------------------------------------
+// Local PC bridge
+//
+// When this page is served from the hosted control plane, Playwright cannot
+// run in the visitor's browser. We probe for the local dashboard on this
+// machine (http://127.0.0.1:<port>); when present, "Scrape Now" / "Autofill"
+// run on this PC. When absent we offer a one-time local helper install.
+// ---------------------------------------------------------------------------
+const BRIDGE_CANDIDATES = ["http://127.0.0.1:3000", "http://localhost:3000"];
+const BRIDGE_APP_ID = "teletalk-job-notifier";
+let localBridge = { checked: false, available: false, origin: "", info: null };
+
+function isLoopbackPage() {
+  return ["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname);
+}
+
+// Phones and tablets cannot run the Node/Playwright helper. They act as a
+// controller and dispatch scans/autofill to a paired PC via the control plane.
+function isMobilePlatform() {
+  const ua = navigator.userAgent || "";
+  if (/Android|iPhone|iPad|iPod|Windows Phone/i.test(ua)) return true;
+  // iPadOS 13+ reports a desktop Safari user agent.
+  return navigator.maxTouchPoints > 1 && /Macintosh/i.test(ua);
+}
+
+function bridgeToken() {
+  try {
+    return localStorage.getItem("teletalk_bridge_token") || "";
+  } catch (_) {
+    return "";
+  }
+}
+
+function bridgeHeaders(extra = {}) {
+  const headers = { ...extra };
+  const token = bridgeToken();
+  if (token) headers["X-Bridge-Token"] = token;
+  return headers;
+}
+
+async function probeLocalBridge(timeoutMs = 1200) {
+  if (isLoopbackPage()) {
+    localBridge = { checked: true, available: true, origin: window.location.origin, info: { local: true } };
+    return localBridge;
+  }
+  if (isMobilePlatform()) {
+    // No loopback helper exists on phones/tablets; skip the failed probe.
+    localBridge = { checked: true, available: false, origin: "", info: null };
+    return localBridge;
+  }
+  for (const origin of BRIDGE_CANDIDATES) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      const res = await __nativeFetch(`${origin}/api/bridge/ping`, {
+        signal: controller.signal,
+        cache: "no-store",
+      });
+      clearTimeout(timer);
+      if (!res.ok) continue;
+      const info = await res.json();
+      if (info && info.app === BRIDGE_APP_ID && info.ok !== false) {
+        localBridge = { checked: true, available: true, origin, info };
+        return localBridge;
+      }
+    } catch (_) {}
+  }
+  localBridge = { checked: true, available: false, origin: "", info: null };
+  return localBridge;
+}
+
+function bridgeUrl(pathname) {
+  return `${localBridge.origin}${pathname}`;
+}
+
+function updateBridgeStatus() {
+  const el = document.getElementById("bridgeStatusPill");
+  if (!el) return;
+  if (isLoopbackPage()) {
+    el.innerHTML =
+      '<span class="status-dot green"></span><span id="bridgeStatusText">This PC: local server</span>';
+    return;
+  }
+  if (isMobilePlatform()) {
+    el.innerHTML =
+      '<span class="status-dot blue"></span><span id="bridgeStatusText">Phone: controller mode</span>';
+    return;
+  }
+  if (localBridge.available) {
+    const host = (localBridge.info && localBridge.info.host) || "this PC";
+    el.innerHTML = `<span class="status-dot green"></span><span id="bridgeStatusText">This PC ready (${escapeHtml(host)})</span>`;
+  } else if (localBridge.checked) {
+    el.innerHTML =
+      '<span class="status-dot yellow"></span><span id="bridgeStatusText">This PC: helper off</span>';
+  } else {
+    el.innerHTML =
+      '<span class="status-dot"></span><span id="bridgeStatusText">This PC: checking…</span>';
+  }
+}
+
+function showBridgeInstallModal(reason) {
+  const modal = document.getElementById("modalLocalBridge");
+  if (!modal) {
+    showToast(reason || "Local helper not found on this PC.", "error");
+    return;
+  }
+  const note = document.getElementById("localBridgeReason");
+  if (note && reason) note.textContent = reason;
+  modal.style.display = "flex";
+}
+
+function hideBridgeInstallModal() {
+  const modal = document.getElementById("modalLocalBridge");
+  if (modal) modal.style.display = "none";
+}
+
+async function ensureLocalBridge({ interactive = true } = {}) {
+  let bridge = await probeLocalBridge(2500);
+  updateBridgeStatus();
+  if (bridge.available || !interactive) return bridge;
+  // The first probe usually fails because Chrome has not been granted local
+  // network access yet. Show the installer/permission guidance and give the
+  // browser permission prompt time to be answered before retrying once.
+  showBridgeInstallModal(
+    "If your browser asks to connect to a device on your local network, click Allow. Then start the local helper (below) and click Retry."
+  );
+  bridge = await probeLocalBridge(12000);
+  updateBridgeStatus();
+  if (bridge.available) hideBridgeInstallModal();
+  return bridge;
+}
+
+// ---------------------------------------------------------------------------
+// Controller mode (phones/tablets)
+//
+// A phone cannot run Playwright. It queues scan/apply commands on the
+// Cloudflare control plane; a paired PC claims and runs them. The command's
+// event log is streamed back into the same dashboard terminal.
+// ---------------------------------------------------------------------------
+const TERMINAL_COMMAND_STATUSES = ["succeeded", "failed", "cancelled", "expired"];
+let remoteCommandPoller = null;
+
+function terminalAppend(message, level) {
+  const terminalLogs = document.getElementById("terminalLogs");
+  if (!terminalLogs) return;
+  const line = document.createElement("div");
+  line.className = `log-entry${level === "error" ? " error" : /MATCH/i.test(message) ? " match" : ""}`;
+  line.textContent = `[${new Date().toLocaleTimeString()}] ${message}`;
+  terminalLogs.appendChild(line);
+  terminalLogs.scrollTop = terminalLogs.scrollHeight;
+}
+
+function streamControlCommand(commandId, label) {
+  const terminalSection = document.getElementById("terminalSection");
+  const terminalLogs = document.getElementById("terminalLogs");
+  if (terminalSection) terminalSection.style.display = "block";
+  if (terminalLogs) terminalLogs.innerHTML = "";
+  let lastSeq = 0;
+  let lastStatus = "";
+  let polls = 0;
+  if (remoteCommandPoller) clearInterval(remoteCommandPoller);
+  terminalAppend(`${label}: queued on the control plane, waiting for a paired PC...`);
+  const tick = async () => {
+    polls += 1;
+    try {
+      const res = await fetch(`/api/commands/${encodeURIComponent(commandId)}`, {
+        headers: { Accept: "application/json" },
+      });
+      if (!res.ok) return;
+      const data = await res.json().catch(() => ({}));
+      const cmd = data.command;
+      for (const ev of Array.isArray(data.events) ? data.events : []) {
+        if (Number(ev.seq) > lastSeq) {
+          lastSeq = Number(ev.seq);
+          terminalAppend(ev.message, ev.level === "error" ? "error" : "");
+        }
+      }
+      if (!cmd) return;
+      if (cmd.status !== lastStatus) {
+        lastStatus = cmd.status;
+        if (cmd.status === "running") terminalAppend(`${label}: the paired PC started working.`);
+        if (cmd.status === "needs_login") {
+          terminalAppend("Portal login required. Open Devices and queue a Portal login command.", "error");
+        }
+      }
+      if (TERMINAL_COMMAND_STATUSES.includes(cmd.status)) {
+        const ok = cmd.status === "succeeded";
+        terminalAppend(
+          ok ? `${label}: finished successfully.` : `${label}: ${cmd.status}${cmd.error ? ` — ${cmd.error}` : "."}`,
+          ok ? "" : "error"
+        );
+        if (remoteCommandPoller) {
+          clearInterval(remoteCommandPoller);
+          remoteCommandPoller = null;
+        }
+        if (ok) {
+          showToast(`${label} finished.`, "success");
+          loadOverview();
+          loadJobs();
+        }
+      } else if (polls >= 150) {
+        terminalAppend(`${label}: still queued. Open Devices to see which PC is online.`, "error");
+        if (remoteCommandPoller) {
+          clearInterval(remoteCommandPoller);
+          remoteCommandPoller = null;
+        }
+      }
+    } catch (_) {}
+  };
+  remoteCommandPoller = setInterval(tick, 2000);
+  tick();
+}
+
+async function queueControlCommand(type, { payload = {}, label = type, showTerminal = true } = {}) {
+  const health = await agentQueueHealth(true);
+  if (!health.available) {
+    showToast("Cloud control plane unavailable. Open Devices to check your connection.", "error");
+    return { ok: false, reason: "unavailable" };
+  }
+  try {
+    const res = await fetch("/api/commands", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ type, payload, idempotencyKey: `${type}:${Date.now()}` }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.command) {
+      showToast(`Could not queue ${label}: ${data.error || `HTTP ${res.status}`}`, "error");
+      return { ok: false, reason: "rejected" };
+    }
+    const online = Number(health.agentsOnline) || 0;
+    showToast(
+      online
+        ? `${label} queued on your paired PC.`
+        : `${label} queued. It will run when a paired PC comes online.`,
+      online ? "success" : "info"
+    );
+    if (showTerminal) streamControlCommand(data.command.id, label);
+    return { ok: true, command: data.command };
+  } catch (err) {
+    showToast(`Could not queue ${label}: ${err.message}`, "error");
+    return { ok: false, reason: "error" };
+  }
+}
+
+let pendingMobileDispatch = null;
+
+function showMobileDispatchModal(commandType, label, payload) {
+  pendingMobileDispatch = commandType
+    ? { commandType, label: label || commandType, payload: payload || {} }
+    : null;
+  const modal = document.getElementById("modalMobileDispatch");
+  if (!modal) {
+    showToast("Open Devices to pair a PC, then run this again.", "info");
+    return;
+  }
+  const note = document.getElementById("mobileDispatchReason");
+  if (note) {
+    note.textContent = pendingMobileDispatch
+      ? `This ${label || "task"} needs a desktop browser. It will run on a paired PC or home server.`
+      : "Phones and tablets act as a controller. Scans and autofill run on a paired PC or home server.";
+  }
+  const queueBtn = document.getElementById("btnMobileQueue");
+  if (queueBtn) queueBtn.style.display = pendingMobileDispatch ? "inline-flex" : "none";
+  modal.style.display = "flex";
+}
+
+function hideMobileDispatchModal() {
+  const modal = document.getElementById("modalMobileDispatch");
+  if (modal) modal.style.display = "none";
+}
+
+// Poll the local scrape logs and mirror them into the dashboard terminal.
+let bridgeScrapePoller = null;
+function startBridgeScrapePolling() {
+  const terminalLogs = document.getElementById("terminalLogs");
+  let lastKey = "";
+  if (bridgeScrapePoller) clearInterval(bridgeScrapePoller);
+  const tick = async () => {
+    try {
+      const res = await __nativeFetch(`${bridgeUrl("/api/bridge/scrape/status")}?t=${Date.now()}`, {
+        headers: bridgeHeaders(),
+        cache: "no-store",
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      const logs = Array.isArray(data.logs) ? data.logs : [];
+      if (terminalLogs) {
+        terminalLogs.innerHTML = "";
+        logs.slice(-200).forEach((entry) => {
+          const line = document.createElement("div");
+          const isMatch = entry.message && entry.message.includes("MATCH");
+          line.className = `log-entry${entry.isError ? " error" : isMatch ? " match" : ""}`;
+          line.textContent = `[${entry.time || ""}] ${entry.message || ""}`;
+          terminalLogs.appendChild(line);
+        });
+        terminalLogs.scrollTop = terminalLogs.scrollHeight;
+      }
+      const done = logs.find((entry) => entry.isComplete);
+      const key = done ? `${done.time}|${done.message}` : "";
+      if (done && key !== lastKey) {
+        lastKey = key;
+        showToast("Scrape completed on this PC!", "success");
+        loadOverview();
+        loadJobs();
+        if (bridgeScrapePoller) {
+          clearInterval(bridgeScrapePoller);
+          bridgeScrapePoller = null;
+        }
+      }
+    } catch (_) {}
+  };
+  bridgeScrapePoller = setInterval(tick, 1500);
+  tick();
+}
+
+// Stream the local autofill logs into an inline job terminal. Returns true
+// when the local helper accepted the job.
+async function runBridgeAutofill({ url, postTitle, textEl, btn, appendInlineTerm }) {
+  if (!localBridge.available) return false;
+  try {
+    const res = await __nativeFetch(bridgeUrl("/api/bridge/autofill"), {
+      method: "POST",
+      headers: bridgeHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ url, postTitle }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.success === false) return false;
+
+    appendInlineTerm("🖥️ Running autofill on this PC (local helper)…");
+    let rendered = 0;
+    let finished = false;
+    const finish = (isErr) => {
+      if (finished) return;
+      finished = true;
+      if (activeInlineAutofillPoller) {
+        clearInterval(activeInlineAutofillPoller);
+        activeInlineAutofillPoller = null;
+      }
+      if (btn) {
+        btn.disabled = false;
+        btn.innerHTML = isErr ? "🤖 Autofill" : "✅ Filled";
+      }
+      if (!isErr && textEl) {
+        const shot = document.createElement("div");
+        shot.innerHTML = `[${new Date().toLocaleTimeString()}] 📸 <a href="${bridgeUrl("/screenshots/autofill-preview.png")}" target="_blank" style="color:#38bdf8;text-decoration:underline;">View verification screenshot</a>`;
+        textEl.appendChild(shot);
+        textEl.scrollTop = textEl.scrollHeight;
+      }
+    };
+    const tick = async () => {
+      if (finished) return;
+      try {
+        const logRes = await __nativeFetch(
+          `${bridgeUrl("/api/bridge/autofill/logs")}?t=${Date.now()}`,
+          { headers: bridgeHeaders(), cache: "no-store" }
+        );
+        if (!logRes.ok) return;
+        const logData = await logRes.json();
+        const logs = Array.isArray(logData.logs) ? logData.logs : [];
+        if (logs.length < rendered) rendered = 0;
+        for (let i = rendered; i < logs.length; i++) {
+          const entry = logs[i];
+          if (!entry || !entry.line) continue;
+          const isErr = entry.type === "error";
+          appendInlineTerm(entry.line, Boolean(entry.done) && !isErr, isErr);
+          if (entry.done) finish(isErr);
+        }
+        rendered = logs.length;
+      } catch (_) {}
+    };
+    if (activeInlineAutofillPoller) clearInterval(activeInlineAutofillPoller);
+    activeInlineAutofillPoller = setInterval(tick, 1500);
+    tick();
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
 window.handleLogoutClick = async function (e) {
   if (e) e.preventDefault();
   try { localStorage.removeItem("teletalk_active_email"); } catch (_) {}
@@ -79,11 +465,105 @@ document.addEventListener("DOMContentLoaded", () => {
   initApp();
 });
 
+function setupBridgeUI() {
+  const retry = document.getElementById("btnLocalBridgeRetry");
+  if (retry) {
+    retry.addEventListener("click", async () => {
+      retry.disabled = true;
+      retry.textContent = "Checking…";
+      const bridge = await probeLocalBridge();
+      updateBridgeStatus();
+      retry.disabled = false;
+      retry.textContent = "Retry";
+      if (bridge.available) {
+        hideBridgeInstallModal();
+        showToast("Local helper connected on this PC.", "success");
+      } else {
+        showToast("Still not detected. Make sure the helper is running on this PC.", "error");
+      }
+    });
+  }
+  const close = document.getElementById("btnLocalBridgeClose");
+  if (close) close.addEventListener("click", hideBridgeInstallModal);
+
+  const pill = document.getElementById("bridgeStatusPill");
+  if (pill) {
+    pill.style.cursor = "pointer";
+    pill.title = "Click to check the local helper / pair a PC";
+    pill.addEventListener("click", () => {
+      if (isMobilePlatform() && !isLoopbackPage()) {
+        showMobileDispatchModal(null, "Scan");
+      } else {
+        ensureLocalBridge();
+      }
+    });
+  }
+
+  // Phone/tablet controller modal
+  const mobileClose = document.getElementById("btnMobileClose");
+  if (mobileClose) mobileClose.addEventListener("click", hideMobileDispatchModal);
+  const mobileClose2 = document.getElementById("btnMobileClose2");
+  if (mobileClose2) mobileClose2.addEventListener("click", hideMobileDispatchModal);
+  const mobileDevices = document.getElementById("btnMobileOpenDevices");
+  if (mobileDevices) {
+    mobileDevices.addEventListener("click", () => {
+      window.location.href = "/devices.html";
+    });
+  }
+  const mobileQueue = document.getElementById("btnMobileQueue");
+  if (mobileQueue) {
+    mobileQueue.addEventListener("click", async () => {
+      if (!pendingMobileDispatch) return;
+      const pending = pendingMobileDispatch;
+      hideMobileDispatchModal();
+      await queueControlCommand(pending.commandType, {
+        payload: pending.payload || (pending.commandType === "scan.bb" ? {} : { notify: true }),
+        label: pending.label,
+        showTerminal: true,
+      });
+    });
+  }
+
+  // Android/Chrome "Install app" prompt
+  const installBtn = document.getElementById("btnInstallApp");
+  if (installBtn) {
+    installBtn.addEventListener("click", async () => {
+      if (!deferredInstallPrompt) {
+        showToast("Open the browser menu and choose Install app / Add to Home screen.", "info");
+        return;
+      }
+      deferredInstallPrompt.prompt();
+      try {
+        await deferredInstallPrompt.userChoice;
+      } catch (_) {}
+      deferredInstallPrompt = null;
+      installBtn.style.display = "none";
+    });
+  }
+}
+
+let deferredInstallPrompt = null;
+window.addEventListener("beforeinstallprompt", (event) => {
+  event.preventDefault();
+  deferredInstallPrompt = event;
+  const btn = document.getElementById("btnInstallApp");
+  if (btn) btn.style.display = "inline-flex";
+});
+window.addEventListener("appinstalled", () => {
+  deferredInstallPrompt = null;
+  const btn = document.getElementById("btnInstallApp");
+  if (btn) btn.style.display = "none";
+});
+
 async function initApp() {
   setupEventListeners();
+  setupBridgeUI();
   connectLiveLogEvents();
   loadCurrentUser(); // non-blocking
+  // Detect the local helper running on this PC (hosted dashboard only).
+  probeLocalBridge().then(updateBridgeStatus);
   await loadOverview();
+  await loadAppliedJobs();
   await loadJobs();
   await loadKeywords();
   await loadSettings();
@@ -217,10 +697,24 @@ async function loadOverview() {
       navProfileBadge.style.border = "1px solid rgba(16, 185, 129, 0.3)";
     }
 
-    // Scheduler status
+    // Scheduler status (Cloudflare cron/agents on the Worker, local timer here)
     const schedPill = document.getElementById("schedulerStatusPill");
     if (schedPill) {
-      schedPill.innerHTML = `<span class="status-dot green"></span><span>GitHub Actions Cron: Every 6h</span>`;
+      const scheduler = data.stats.scheduler || {};
+      const intervalHours = Math.max(
+        1,
+        Math.round(Number(scheduler.intervalMinutes || 360) / 60)
+      );
+      const schedLabel =
+        scheduler.mode ||
+        (scheduler.enabled
+          ? `Local scheduler: Every ${intervalHours}h`
+          : "Auto-scan disabled");
+      const schedDot =
+        scheduler.enabled === false && !scheduler.mode ? "amber" : "green";
+      schedPill.innerHTML = `<span class="status-dot ${schedDot}"></span><span></span>`;
+      const schedText = schedPill.querySelector("span:last-child");
+      if (schedText) schedText.textContent = schedLabel;
     }
   } catch (err) {
     console.error("Failed to load overview:", err);
@@ -230,13 +724,20 @@ async function loadOverview() {
 function updateHideExpiredVisibility() {
   const control = document.getElementById("hideExpiredControl");
   if (!control) return;
-  const isNotices = currentFilter === "notices" || currentFilter === "notice";
-  control.style.display = isNotices ? "none" : "inline-flex";
+  const isSpecial = currentFilter === "notices" || currentFilter === "notice" || currentFilter === "applied";
+  control.style.display = isSpecial ? "none" : "inline-flex";
 }
 
 async function loadJobs() {
   const grid = document.getElementById("jobsGrid");
   updateHideExpiredVisibility();
+
+  if (currentFilter === "applied") {
+    if (appliedJobsList.length === 0) await loadAppliedJobs();
+    updateTabCounts();
+    renderAppliedJobs();
+    return;
+  }
 
   if (currentFilter === "notices" || currentFilter === "notice") {
     try {
@@ -300,45 +801,328 @@ async function loadJobs() {
   }
 }
 
-async function updateTabCounts() {
+// -------------------------------------------------------------
+// My Applications (applied + paid tracking)
+// -------------------------------------------------------------
+async function loadAppliedJobs() {
   try {
-    if (rawAllJobsCache && rawAllJobsCache.length > 0) {
-      const visibleJobs = hideExpired
-        ? rawAllJobsCache.filter((j) => !isJobDeadlinePassed(j.deadline))
-        : rawAllJobsCache;
-      const matchedCount = visibleJobs.filter((j) => j.isMatch).length;
-      const allCount = visibleJobs.length;
-      const bbCount = visibleJobs.filter((j) => j.source === "bb").length;
-      const otherCount = visibleJobs.filter((j) => !j.isMatch && j.source !== "bb").length;
-      const noticesCount = rawAllNoticesCache.length || 17;
-
-      document.getElementById("tabCountMatched").textContent = matchedCount;
-      document.getElementById("tabCountAll").textContent = allCount;
-      document.getElementById("tabCountOther").textContent = otherCount;
-      const bbCountEl = document.getElementById("tabCountBB");
-      if (bbCountEl) bbCountEl.textContent = bbCount;
-      const noticesCountEl = document.getElementById("tabCountNotices");
-      if (noticesCountEl) noticesCountEl.textContent = noticesCount;
-      return;
+    const data = await safeJsonFetch("/api/applied-jobs");
+    if (data && Array.isArray(data.appliedJobs)) {
+      appliedJobsList = data.appliedJobs;
+    } else if (Array.isArray(data)) {
+      appliedJobsList = data;
     }
+  } catch (_) {
+    // Keep the last known list. Applied records are dynamic, so there is no
+    // static JSON fallback (unlike jobs/notices).
+  }
+  return appliedJobsList;
+}
 
-    const [matchedRes, allRes, bbRes, noticesRes] = await Promise.all([
+function normalizeAppliedId(value) {
+  return String(value || "").trim().toLowerCase().replace(/^bb[-_]/, "");
+}
+
+function getAppliedJobId(job) {
+  const raw = String(job?.id || "");
+  return job?.source === "bb" ? raw.replace(/^BB[-_]/i, "") : raw;
+}
+
+function findAppliedEntry(job) {
+  if (!job) return null;
+  const key = normalizeAppliedId(getAppliedJobId(job));
+  if (!key) return null;
+  return appliedJobsList.find((a) => normalizeAppliedId(a.jobId) === key) || null;
+}
+
+function getBankAppliedJobs() {
+  return appliedJobsList.filter((a) => (a.source || "bb") !== "teletalk");
+}
+
+async function refreshAppliedState() {
+  await loadAppliedJobs();
+
+  if (currentFilter === "applied") {
+    renderAppliedJobs();
+  } else if (currentFilter === "notices" || currentFilter === "notice") {
+    renderNotices(allNotices);
+  } else {
+    renderJobs(allJobs);
+  }
+  updateTabCounts();
+
+  const modal = document.getElementById("modalNoticeBoard");
+  if (modal && modal.style.display !== "none") {
+    updateNoticeBoardCounts();
+    renderTrackedAppliedJobsList();
+    if (noticeFilterMode !== "manage-applied") renderModalNotices();
+  }
+}
+
+function renderAppliedJobs() {
+  const grid = document.getElementById("jobsGrid");
+  if (!grid) return;
+
+  const search = (document.getElementById("inputSearchJobs")?.value || "").trim().toLowerCase();
+  let list = appliedJobsList;
+  if (search) {
+    list = list.filter(
+      (a) =>
+        (a.title || "").toLowerCase().includes(search) ||
+        (a.organization || "").toLowerCase().includes(search) ||
+        String(a.jobId || "").toLowerCase().includes(search)
+    );
+  }
+
+  if (list.length === 0) {
+    grid.innerHTML = `
+      <div class="empty-state">
+        <div class="empty-icon">✅</div>
+        <div class="empty-title">No Applications Recorded</div>
+        <div class="empty-desc">Open any job and click <strong>Mark Applied</strong>. Once it is in this list you can mark the application fee as paid, and the status is remembered.</div>
+      </div>
+    `;
+    return;
+  }
+
+  grid.innerHTML = list.map((app) => createAppliedCardHtml(app)).join("");
+}
+
+function createAppliedCardHtml(app) {
+  const paid = Boolean(app.paid);
+  const isTeletalk = (app.source || "bb") === "teletalk";
+  const sourceLabel = isTeletalk ? "Teletalk / Government" : "Bangladesh Bank / BSCS";
+  const noticesCount = Number(app.noticesCount || 0);
+
+  return `
+    <div class="job-card applied-record-card ${paid ? "is-paid" : ""}">
+      <div>
+        <div class="card-top">
+          <span class="job-id-badge">${escapeHtml(app.jobId || "N/A")}</span>
+          <span class="status-pill-applied">✅ Applied</span>
+          <span class="status-pill-${paid ? "paid" : "unpaid"}">${paid ? "💳 Fee Paid" : "💳 Fee Not Paid"}</span>
+          ${noticesCount > 0 ? `<span class="match-badge">📋 ${noticesCount} notice${noticesCount === 1 ? "" : "s"}</span>` : ""}
+        </div>
+        <h3 class="job-title">${escapeHtml(app.title || "Job Post")}</h3>
+        <div class="job-org">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 21h18M3 7v14M21 7v14M6 21V11M10 21V11M14 21V11M18 21V11M12 3l9 4H3l9-4z"></path></svg>
+          <span>${escapeHtml(app.organization || sourceLabel)}</span>
+        </div>
+        <div class="meta-row">
+          <span>Source: <strong>${escapeHtml(sourceLabel)}</strong></span>
+          <span>Applied: <strong>${escapeHtml(app.appliedDate ? formatDate(app.appliedDate) : "Recorded")}</strong></span>
+          ${app.rollNo ? `<span>Roll: <strong>${escapeHtml(app.rollNo)}</strong></span>` : ""}
+          ${paid && app.paidAt ? `<span>Paid: <strong>${escapeHtml(formatDate(app.paidAt))}</strong></span>` : ""}
+        </div>
+      </div>
+      <div class="card-actions">
+        <button class="btn btn-sm ${paid ? "btn-secondary" : "btn-paid"}" onclick="toggleAppliedPaid('${escapeHtml(app.id)}')">
+          ${paid ? "↩️ Mark Unpaid" : "💳 Mark as Paid"}
+        </button>
+        <button class="btn btn-outline btn-sm" onclick="removeAppliedEntry('${escapeHtml(app.id)}', '${escapeHtml(app.jobId)}')" style="color: #f43f5e; border-color: rgba(244,63,94,0.3);">
+          🗑️ Remove
+        </button>
+      </div>
+    </div>
+  `;
+}
+
+// -------------------------------------------------------------
+// Confirmation popup (styled, promise-based)
+// -------------------------------------------------------------
+let confirmDialogResolver = null;
+
+function showConfirmDialog({
+  title = "Please confirm",
+  message = "Are you sure?",
+  confirmLabel = "Confirm",
+  cancelLabel = "Cancel",
+  danger = false,
+} = {}) {
+  const modal = document.getElementById("modalConfirm");
+  if (!modal) return Promise.resolve(window.confirm(message));
+
+  if (confirmDialogResolver) closeConfirmDialog(false);
+
+  const titleEl = document.getElementById("confirmTitle");
+  const messageEl = document.getElementById("confirmMessage");
+  const okBtn = document.getElementById("btnConfirmOk");
+  const cancelBtn = document.getElementById("btnConfirmCancel");
+
+  if (titleEl) titleEl.textContent = title;
+  if (messageEl) messageEl.textContent = message;
+  if (okBtn) {
+    okBtn.textContent = confirmLabel;
+    okBtn.className = `btn ${danger ? "btn-danger" : "btn-primary"}`;
+  }
+  if (cancelBtn) cancelBtn.textContent = cancelLabel;
+
+  modal.style.display = "flex";
+  okBtn?.focus();
+
+  return new Promise((resolve) => {
+    confirmDialogResolver = resolve;
+  });
+}
+
+function closeConfirmDialog(result) {
+  const modal = document.getElementById("modalConfirm");
+  if (modal) modal.style.display = "none";
+  const resolve = confirmDialogResolver;
+  confirmDialogResolver = null;
+  if (resolve) resolve(Boolean(result));
+}
+
+window.toggleJobApplied = async function (jobId) {
+  const job =
+    (rawAllJobsCache || []).find((j) => String(j.id) === String(jobId)) ||
+    (allJobs || []).find((j) => String(j.id) === String(jobId));
+
+  if (!job) {
+    showToast("⚠️ Could not find that job. Refresh and try again.", "error");
+    return;
+  }
+
+  const existing = findAppliedEntry(job);
+
+  const confirmed = await showConfirmDialog(
+    existing
+      ? {
+          title: "Remove Application?",
+          message: `Remove "${job.title}" (Job ID: ${getAppliedJobId(job)}) from your applications?\n\nIts paid status will also be cleared.`,
+          confirmLabel: "🗑️ Remove",
+          danger: true,
+        }
+      : {
+          title: "Mark as Applied?",
+          message: `Record this job as one you have applied for?\n\n${job.title}\nJob ID: ${getAppliedJobId(job)}`,
+          confirmLabel: "✅ Mark Applied",
+        }
+  );
+  if (!confirmed) return;
+
+  try {
+    if (existing) {
+      const res = await fetch(`/api/applied-jobs/${encodeURIComponent(existing.id)}`, { method: "DELETE" });
+      const data = await res.json();
+      if (!data.success) throw new Error(data.error || "Failed to remove");
+      showToast(`Removed "${job.title}" from your applications.`, "info");
+    } else {
+      const res = await fetch("/api/applied-jobs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          jobId: getAppliedJobId(job),
+          title: job.title,
+          organization: job.category || (job.source === "bb" ? "Bangladesh Bank" : "Government Portal"),
+          source: job.source === "bb" ? "bb" : "teletalk",
+          applied: true,
+          paid: false,
+          appliedDate: new Date().toISOString().split("T")[0],
+          sendEmailImmediately: false,
+        }),
+      });
+      const data = await res.json();
+      if (!data.success) throw new Error(data.error || "Failed to save");
+      showToast(`✅ Marked "${job.title}" as applied.`, "success");
+    }
+    await refreshAppliedState();
+  } catch (err) {
+    showToast(`❌ ${err.message}`, "error");
+  }
+};
+
+window.toggleAppliedPaid = async function (recordId) {
+  const entry =
+    appliedJobsList.find((a) => String(a.id) === String(recordId)) ||
+    appliedJobsList.find((a) => String(a.jobId) === String(recordId));
+  if (!entry) return;
+
+  const nextPaid = !entry.paid;
+  const confirmed = await showConfirmDialog({
+    title: nextPaid ? "Mark Fee as Paid?" : "Mark Fee as Unpaid?",
+    message: nextPaid
+      ? `Remember that the application fee for Job ID ${entry.jobId} has been paid?`
+      : `Mark the application fee for Job ID ${entry.jobId} as not paid?`,
+    confirmLabel: nextPaid ? "💳 Yes, Paid" : "↩️ Mark Unpaid",
+    danger: !nextPaid,
+  });
+  if (!confirmed) return;
+
+  try {
+    const res = await fetch(`/api/applied-jobs/${encodeURIComponent(entry.id)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ paid: nextPaid }),
+    });
+    const data = await res.json();
+    if (!data.success) throw new Error(data.error || "Failed to update");
+    showToast(
+      nextPaid ? `💳 Marked Job ID ${entry.jobId} as paid.` : `Marked Job ID ${entry.jobId} as unpaid.`,
+      nextPaid ? "success" : "info"
+    );
+    await refreshAppliedState();
+  } catch (err) {
+    showToast(`❌ ${err.message}`, "error");
+  }
+};
+
+window.removeAppliedEntry = async function (id, jobId) {
+  const confirmed = await showConfirmDialog({
+    title: "Remove Application?",
+    message: `Remove Job ID ${jobId} from your applications?\n\nAny paid status will also be cleared.`,
+    confirmLabel: "🗑️ Remove",
+    danger: true,
+  });
+  if (!confirmed) return;
+
+  try {
+    const res = await fetch(`/api/applied-jobs/${encodeURIComponent(id)}`, { method: "DELETE" });
+    const data = await res.json();
+    if (!data.success) throw new Error(data.error || "Failed to remove");
+    showToast(`🗑️ Removed Job ID ${jobId} from your applications.`, "info");
+    await refreshAppliedState();
+  } catch (err) {
+    showToast(`❌ ${err.message}`, "error");
+  }
+};
+
+async function updateTabCounts() {
+  const appliedCountEl = document.getElementById("tabCountApplied");
+  if (appliedCountEl) appliedCountEl.textContent = appliedJobsList.length;
+
+  try {
+    // Always use the server totals. Counting the currently loaded filter
+    // under-reports "All Jobs", "Other Roles", and BB counts when the active
+    // tab only contains matched jobs.
+    const [matchedRes, allRes, bbRes, otherRes, noticesRes] = await Promise.all([
       safeJsonFetch("/api/jobs?filter=matched", "/data/jobs.json"),
       safeJsonFetch("/api/jobs?filter=all", "/data/jobs.json"),
       safeJsonFetch("/api/jobs?filter=bb", "/data/jobs.json"),
+      safeJsonFetch("/api/jobs?filter=other", "/data/jobs.json"),
       safeJsonFetch("/api/bb/notices", "/data/bb-notices.json"),
     ]);
 
-    if (matchedRes) document.getElementById("tabCountMatched").textContent = matchedRes.total || (Array.isArray(matchedRes) ? matchedRes.filter((j) => j.isMatch).length : 0);
-    if (allRes) document.getElementById("tabCountAll").textContent = allRes.total || (Array.isArray(allRes) ? allRes.length : 0);
-    if (bbRes) {
-      const bbCountEl = document.getElementById("tabCountBB");
-      if (bbCountEl) bbCountEl.textContent = bbRes.total || (Array.isArray(bbRes) ? bbRes.filter((j) => j.source === "bb").length : 0);
-    }
-    if (noticesRes) {
-      const noticesCountEl = document.getElementById("tabCountNotices");
-      if (noticesCountEl) noticesCountEl.textContent = noticesRes.total || (Array.isArray(noticesRes) ? noticesRes.length : 0);
-    }
+    const count = (payload, fallback) => {
+      if (!payload) return null;
+      if (typeof payload.total === "number") return payload.total;
+      if (Array.isArray(payload)) return fallback(payload);
+      return null;
+    };
+    const setCount = (id, value) => {
+      if (value === null) return;
+      const el = document.getElementById(id);
+      if (el) el.textContent = value;
+    };
+
+    setCount("tabCountMatched", count(matchedRes, (list) => list.filter((j) => j.isMatch).length));
+    setCount("tabCountAll", count(allRes, (list) => list.length));
+    setCount("tabCountBB", count(bbRes, (list) => list.filter((j) => j.source === "bb").length));
+    setCount(
+      "tabCountOther",
+      count(otherRes, (list) => list.filter((j) => !j.isMatch && j.source !== "bb").length)
+    );
+    setCount("tabCountNotices", count(noticesRes, (list) => list.length));
   } catch (e) {}
 }
 
@@ -412,6 +1196,9 @@ function createJobCardHtml(job) {
   const kwBadges = kwList.map((k) => `<span class="kw-tag">${escapeHtml(k)}</span>`).join("");
   const isMatch = Boolean(job.isMatch);
   const isBB = job.source === "bb";
+  const appliedEntry = findAppliedEntry(job);
+  const isApplied = Boolean(appliedEntry);
+  const isPaid = Boolean(appliedEntry?.paid);
   const eligibilityWarnings = Array.isArray(job.eligibility?.warnings)
     ? job.eligibility.warnings.map((w) => (typeof w === "string" ? w : w?.text)).filter(Boolean)
     : [];
@@ -432,28 +1219,31 @@ function createJobCardHtml(job) {
   const safeId = String(job.id || Math.random().toString(36).slice(2)).replace(/[^a-zA-Z0-9_-]/g, "_");
   const expired = isJobDeadlinePassed(job.deadline);
 
-  // Action buttons — inline terminal before autofill button
+  // Action button. The live terminal is rendered full-width below the actions
+  // so it can never squeeze the button grid on narrow (phone) screens.
   const autofillBtn = isBB ? `` : `
-    <div class="inline-terminal-wrap" id="wrap-term-${safeId}" style="display: none; width: 100%; margin: 8px 0; order: 100;">
-      <div style="background: #020617; border: 1px solid #1e293b; border-left: 3px solid #38bdf8; border-radius: 6px; padding: 8px 12px; font-family: 'JetBrains Mono', monospace; font-size: 11px; width: 100%; box-sizing: border-box;">
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; border-bottom: 1px solid rgba(255,255,255,0.06); padding-bottom: 3px;">
-          <span style="color: #38bdf8; font-weight: 700; font-size: 10px; display: flex; align-items: center; gap: 6px;">
-            <span style="display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: #10b981;"></span>
+    ${expired
+      ? `<button class="btn btn-sm" disabled title="The application deadline for this circular has passed — the portal only shows the advertisement now" style="opacity: 0.6; cursor: not-allowed; background: #334155; color: #94a3b8; border: 1px solid #475569; grid-column: 1 / -1;">⛔ Deadline Passed</button>`
+      : `<button class="btn btn-autofill btn-sm" id="btn-autofill-${safeId}" onclick="runInlineAutofill('${safeId}', '${escapeHtml(job.applyUrl)}', '${escapeHtml(job.title)}')" title="Run autofill with live terminal output">
+        🤖 Autofill
+      </button>`}`;
+
+  const inlineTerminal = isBB ? `` : `
+    <div class="inline-terminal-wrap" id="wrap-term-${safeId}" style="display: none;">
+      <div class="inline-terminal-box">
+        <div class="inline-terminal-head">
+          <span class="inline-terminal-title">
+            <span class="inline-terminal-dot"></span>
             <span>LIVE TERMINAL OUTPUT</span>
           </span>
-          <span id="term-status-${safeId}" style="color: #64748b; font-size: 9.5px; font-weight: 700;">ACTIVE</span>
+          <span class="inline-term-pill" id="term-pill-${safeId}" style="display: none;">
+            ⏳ Connecting...
+          </span>
+          <span id="term-status-${safeId}" class="inline-terminal-status">ACTIVE</span>
         </div>
-        <div id="term-text-${safeId}" class="inline-term-text" style="color: #cbd5e1; white-space: pre-wrap; word-break: break-word;">Ready...</div>
+        <div id="term-text-${safeId}" class="inline-term-text">Ready...</div>
         <div id="term-fallback-${safeId}" style="display: none; margin-top: 8px;"></div>
       </div>
-    </div>
-    <div style="display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-      <span class="inline-term-pill" id="term-pill-${safeId}" style="display: none; font-family: 'JetBrains Mono', monospace; font-size: 11px; padding: 4px 10px; border-radius: 5px; background: rgba(56, 189, 248, 0.1); border: 1px solid rgba(56, 189, 248, 0.3); color: #38bdf8; max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
-        ⏳ Connecting...
-      </span>
-      ${expired ? `<button class="btn btn-sm" disabled title="The application deadline for this circular has passed — the portal only shows the advertisement now" style="opacity: 0.6; cursor: not-allowed; background: #334155; color: #94a3b8; border: 1px solid #475569;">⛔ Deadline Passed</button>` : `<button class="btn btn-autofill btn-sm" id="btn-autofill-${safeId}" onclick="runInlineAutofill('${safeId}', '${escapeHtml(job.applyUrl)}', '${escapeHtml(job.title)}')" title="Run autofill with live terminal output">
-        🤖 Autofill
-      </button>`}
     </div>`;
 
   return `
@@ -463,6 +1253,8 @@ function createJobCardHtml(job) {
           <span class="job-id-badge">${escapeHtml(job.id || "N/A")}</span>
           ${isBB ? `<span class="source-badge-bb">🏦 Bangladesh Bank</span>` : ""}
           ${isMatch ? `<span class="match-badge">🎯 CSE / IT MATCH</span>` : ""}
+          ${isApplied ? `<span class="status-pill-applied">✅ Applied</span>` : ""}
+          ${isPaid ? `<span class="status-pill-paid">💳 Fee Paid</span>` : ""}
           ${isEligibilityRestricted ? `<span class="match-badge" title="${escapeHtml(eligibilityWarnings.join(" | "))}" style="background: rgba(127, 29, 29, 0.35); color: #fca5a5; border: 1px solid #7f1d1d;">⛔ CHECK REQUIREMENTS</span>` : ""}
         </div>
 
@@ -498,15 +1290,24 @@ function createJobCardHtml(job) {
           </button>
         `}
         ${autofillBtn}
+        <button class="btn btn-sm ${isApplied ? "btn-applied" : "btn-outline"}" onclick="toggleJobApplied('${escapeHtml(job.id)}')" title="${isApplied ? "Click to remove from your applications" : "Record that you applied for this job"}">
+          ${isApplied ? "✅ Applied" : "☑️ Mark Applied"}
+        </button>
+        ${isApplied ? `
+          <button class="btn btn-sm ${isPaid ? "btn-paid" : "btn-outline"}" onclick="toggleAppliedPaid('${escapeHtml(appliedEntry.id)}')" title="Remember whether the application fee was paid">
+            ${isPaid ? "💳 Paid" : "💳 Mark Paid"}
+          </button>
+        ` : ""}
         ${isBB ? `
-          <button class="btn-track-applied" onclick="trackJobAsApplied('${escapeHtml(job.id)}', '${escapeHtml(job.title)}', '${escapeHtml(job.category || 'Bangladesh Bank')}')" title="Track this job ID to get notified whenever exam/viva/result notices appear">
-            ⭐ Track as Applied
+          <button class="btn-track-applied" onclick="trackJobAsApplied('${escapeHtml(job.id)}')" title="Enter roll number / tracking ID and get exam & result notices">
+            ⭐ ${isApplied ? "Edit Details" : "Track with Roll No."}
           </button>
         ` : ""}
         <button class="btn btn-outline btn-sm" onclick="openSendAlertModal('${escapeHtml(job.id)}')" title="Send Titan SMTP Email alert">
           ✉️ Send Alert
         </button>
       </div>
+      ${inlineTerminal}
     </div>
   `;
 }
@@ -625,11 +1426,13 @@ async function openNoticeBoardModal() {
   try {
     const [noticesData, appliedData] = await Promise.all([
       safeJsonFetch("/api/bb/notices", "/data/bb-notices.json"),
-      safeJsonFetch("/api/bb/applied-jobs"),
+      safeJsonFetch("/api/applied-jobs"),
     ]);
 
     allNotices = (noticesData && noticesData.notices) || (Array.isArray(noticesData) ? noticesData : []);
-    appliedJobsList = (appliedData && appliedData.appliedJobs) || [];
+    if (appliedData && Array.isArray(appliedData.appliedJobs)) {
+      appliedJobsList = appliedData.appliedJobs;
+    }
 
     updateNoticeBoardCounts();
     setNoticeTab(noticeFilterMode || "all");
@@ -642,7 +1445,7 @@ function updateNoticeBoardCounts() {
   const countAll = allNotices.length;
   const countMatched = allNotices.filter((n) => n.isMatch).length;
   const countApplied = allNotices.filter((n) => n.isAppliedMatch).length;
-  const countTracked = appliedJobsList.length;
+  const countTracked = getBankAppliedJobs().length;
 
   const elAll = document.getElementById("modalNoticeCountAll");
   if (elAll) elAll.textContent = countAll;
@@ -780,7 +1583,8 @@ function renderTrackedAppliedJobsList() {
   const container = document.getElementById("trackedAppliedJobsList");
   if (!container) return;
 
-  if (appliedJobsList.length === 0) {
+  const bankList = getBankAppliedJobs();
+  if (bankList.length === 0) {
     container.innerHTML = `
       <div class="empty-state" style="padding: 24px; border: 1px dashed var(--border-color); border-radius: var(--radius-sm);">
         <div class="empty-icon">💼</div>
@@ -791,7 +1595,7 @@ function renderTrackedAppliedJobsList() {
     return;
   }
 
-  container.innerHTML = appliedJobsList
+  container.innerHTML = bankList
     .map((app) => {
       const matchingCount = app.noticesCount || 0;
       return `
@@ -803,11 +1607,12 @@ function renderTrackedAppliedJobsList() {
               </span>
               <span style="font-weight: 700; font-size: 14px; color: var(--text-main);">${escapeHtml(app.title)}</span>
               <span style="font-size: 12px; color: var(--text-muted);">&bull; ${escapeHtml(app.organization)}</span>
+              <span class="status-pill-${app.paid ? "paid" : "unpaid"}">${app.paid ? "💳 Fee Paid" : "💳 Fee Not Paid"}</span>
             </div>
             <div style="display: flex; gap: 14px; font-size: 11.5px; color: var(--text-dim); flex-wrap: wrap;">
               ${app.rollNo ? `<span>Roll No: <strong style="color: #cbd5e1;">${escapeHtml(app.rollNo)}</strong></span>` : ""}
               ${app.trackingNo ? `<span>Tracking No: <strong style="color: #cbd5e1;">${escapeHtml(app.trackingNo)}</strong></span>` : ""}
-              <span>Applied: <strong>${escapeHtml(formatDate(app.appliedDate || "Recorded"))}</strong></span>
+              <span>Applied: <strong>${escapeHtml(app.appliedDate ? formatDate(app.appliedDate) : "Recorded")}</strong></span>
               ${matchingCount > 0 ? `<span style="color: #fbbf24; font-weight: 700;">🎯 ${matchingCount} Official Notice(s) Found!</span>` : `<span style="color: #94a3b8;">No notices published yet</span>`}
             </div>
           </div>
@@ -817,6 +1622,9 @@ function renderTrackedAppliedJobsList() {
                 🔍 View ${matchingCount} Notice${matchingCount > 1 ? 's' : ''}
               </button>
             ` : ""}
+            <button class="btn btn-sm ${app.paid ? "btn-secondary" : "btn-paid"}" onclick="toggleAppliedPaid('${escapeHtml(app.id)}')" title="Remember whether the application fee was paid">
+              ${app.paid ? "↩️ Mark Unpaid" : "💳 Mark Paid"}
+            </button>
             <button class="btn btn-outline btn-sm" onclick="removeAppliedJob('${escapeHtml(app.id)}', '${escapeHtml(app.jobId)}')" style="color: #f43f5e; border-color: rgba(244,63,94,0.3);" title="Remove from tracked jobs">
               🗑️ Delete
             </button>
@@ -856,7 +1664,14 @@ window.sendNoticeAlertEmail = async function (noticeId, jobId) {
 };
 
 window.removeAppliedJob = async function (id, jobId) {
-  if (!confirm(`Stop tracking notices for Job ID ${jobId}?`)) return;
+  const confirmed = await showConfirmDialog({
+    title: "Stop Tracking Job?",
+    message: `Stop tracking exam/result notices for Job ID ${jobId}?`,
+    confirmLabel: "🗑️ Delete",
+    danger: true,
+  });
+  if (!confirmed) return;
+
   try {
     const res = await fetch(`/api/bb/applied-jobs/${encodeURIComponent(id)}`, { method: "DELETE" });
     const data = await res.json();
@@ -869,8 +1684,12 @@ window.removeAppliedJob = async function (id, jobId) {
   }
 };
 
-window.trackJobAsApplied = async function (jobId, title, org) {
-  const cleanJobId = String(jobId).replace(/^bb_/i, "").trim();
+window.trackJobAsApplied = async function (jobId) {
+  const job =
+    (rawAllJobsCache || []).find((j) => String(j.id) === String(jobId)) ||
+    (allJobs || []).find((j) => String(j.id) === String(jobId)) ||
+    {};
+  const cleanJobId = String(jobId).replace(/^bb[-_]/i, "").trim();
   await openNoticeBoardModal();
   setNoticeTab("manage-applied");
 
@@ -878,10 +1697,12 @@ window.trackJobAsApplied = async function (jobId, title, org) {
   const titleInput = document.getElementById("appliedInputTitle");
   const orgInput = document.getElementById("appliedInputOrg");
   const rollInput = document.getElementById("appliedInputRoll");
+  const paidInput = document.getElementById("appliedInputPaid");
 
   if (idInput) idInput.value = cleanJobId;
-  if (titleInput) titleInput.value = title || "";
-  if (orgInput) orgInput.value = org || "Bangladesh Bank";
+  if (titleInput) titleInput.value = job.title || "";
+  if (orgInput) orgInput.value = job.category || "Bangladesh Bank";
+  if (paidInput) paidInput.checked = Boolean(findAppliedEntry(job)?.paid);
   if (rollInput) rollInput.focus();
 
   showToast(`⭐ Ready to track Job ID ${cleanJobId}. Fill in your roll number if available and click "Save & Start Tracking"!`, "info");
@@ -1247,173 +2068,278 @@ async function openHistoryModal() {
 // -------------------------------------------------------------
 // Scraper Action Handlers
 // -------------------------------------------------------------
-async function triggerScrape(dryRun = false) {
-  try {
-    document.getElementById("terminalSection").style.display = "block";
-    showToast(`Launching ${dryRun ? 'Dry Run' : 'Live'} scrape...`, "info");
+async function runScanAction(commandType, { dryRun = false, label = "Scrape" } = {}) {
+  const terminalSection = document.getElementById("terminalSection");
+  if (terminalSection) terminalSection.style.display = "block";
+  const isBB = commandType === "scan.bb";
 
-    const res = await fetch("/api/scrape", {
+  // 1. Local dashboard: same-origin API.
+  if (isLoopbackPage()) {
+    const res = await fetch(isBB ? "/api/bb/scrape" : "/api/scrape", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ dryRun, ignoreSeen: dryRun }),
+      body: isBB ? undefined : JSON.stringify({ dryRun, ignoreSeen: dryRun }),
     });
-    const data = await res.json();
-    if (!data.success) {
-      showToast(data.error || data.message || "Could not launch the scraper. Please log in again.", "error");
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.success === false) {
+      showToast(data.error || data.message || `Could not start ${label}.`, "error");
     } else {
       loadOverview();
     }
+    return;
+  }
+
+  // 2. Hosted page on a desktop that is running the helper: run here.
+  const bridge = await probeLocalBridge(2500);
+  updateBridgeStatus();
+  if (bridge.available) {
+    const res = await __nativeFetch(bridgeUrl(isBB ? "/api/bridge/bb/scrape" : "/api/bridge/scrape"), {
+      method: "POST",
+      headers: bridgeHeaders(isBB ? {} : { "Content-Type": "application/json" }),
+      body: isBB ? undefined : JSON.stringify({ dryRun, ignoreSeen: dryRun }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.success === false) {
+      showToast(data.error || data.message || `Could not start ${label} on this PC.`, "error");
+      return;
+    }
+    showToast(`${label} started on this PC.`, "success");
+    startBridgeScrapePolling();
+    return;
+  }
+
+  // 3. No helper (phones/tablets always land here): use a paired PC.
+  const health = await agentQueueHealth(true);
+  if (health.available && Number(health.agentsOnline) > 0) {
+    await queueControlCommand(commandType, {
+      payload: isBB ? {} : { notify: !dryRun },
+      label,
+      showTerminal: true,
+    });
+    return;
+  }
+
+  if (isMobilePlatform()) {
+    showMobileDispatchModal(commandType, label);
+  } else {
+    showBridgeInstallModal(
+      "No local helper on this PC and no paired PC is online. Start the helper below, or open Devices to pair a machine."
+    );
+  }
+}
+
+async function triggerScrape(dryRun = false) {
+  try {
+    const terminalSection = document.getElementById("terminalSection");
+    if (terminalSection) terminalSection.style.display = "block";
+    showToast(`Launching ${dryRun ? "Dry Run" : "Live"} scrape...`, "info");
+    await runScanAction("scan.teletalk", { dryRun, label: dryRun ? "Dry run" : "Scrape" });
   } catch (err) {
     showToast("Failed to launch scraper: " + err.message, "error");
   }
 }
 
 let currentAutofillJob = { url: "", postTitle: "" };
-let bookmarkletCode = "";
 
-function generateAutofillBookmarkletCode(p) {
-  return `(function(){
-    var p = ${JSON.stringify(p || {})};
-    function setVal(sel, val) {
-      if (val === undefined || val === null || val === '') return;
-      var el = document.querySelector(sel);
-      if (!el) return;
-      el.value = val;
-      el.dispatchEvent(new Event('input', { bubbles: true }));
-      el.dispatchEvent(new Event('change', { bubbles: true }));
-      el.style.backgroundColor = '#ecfdf5';
-    }
-    function selectFuzzy(sel, wanted) {
-      if (!wanted) return;
-      var el = typeof sel === 'string' ? document.querySelector(sel) : sel;
-      if (!el || !el.options) return;
-      var target = String(wanted).toLowerCase().replace(/[^a-z0-9]/g, '');
-      for (var i = 0; i < el.options.length; i++) {
-        var opt = el.options[i].text.toLowerCase().replace(/[^a-z0-9]/g, '');
-        if (opt === target || opt.indexOf(target) !== -1 || target.indexOf(opt) !== -1) {
-          el.selectedIndex = i;
-          el.dispatchEvent(new Event('change', { bubbles: true }));
-          el.style.backgroundColor = '#ecfdf5';
-          break;
-        }
-      }
-    }
-    if (p.name_en) setVal('#name, input[name="name"], input[name="applicant_name"]', p.name_en);
-    if (p.name_bn) setVal('#name_bn, input[name="name_bn"]', p.name_bn);
-    if (p.father_en) setVal('#father, input[name="father"]', p.father_en);
-    if (p.mother_en) setVal('#mother, input[name="mother"]', p.mother_en);
-    if (p.dob) {
-      var parts = p.dob.split('-');
-      if (parts.length === 3) {
-        selectFuzzy('#dob_year, select[name="dob_year"]', parts[0]);
-        selectFuzzy('#dob_month, select[name="dob_month"]', parts[1]);
-        selectFuzzy('#dob_day, select[name="dob_day"]', parts[2]);
-      }
-    }
-    if (p.gender) selectFuzzy('#gender, select[name="gender"]', p.gender);
-    if (p.religion) selectFuzzy('#religion, select[name="religion"]', p.religion);
-    if (p.nid) setVal('#nid, input[name="nid"]', p.nid);
-    if (p.mobile) setVal('#mobile, input[name="mobile"]', p.mobile);
-    if (p.email) setVal('#email, input[name="email"]', p.email);
-    if (p.ssc) {
-      selectFuzzy('#ssc_exam', p.ssc.examination);
-      selectFuzzy('#ssc_board', p.ssc.board);
-      setVal('#ssc_roll', p.ssc.roll);
-      setVal('#ssc_result', p.ssc.gpa);
-      selectFuzzy('#ssc_group', p.ssc.group);
-      setVal('#ssc_year', p.ssc.year);
-    }
-    if (p.hsc) {
-      selectFuzzy('#hsc_exam', p.hsc.examination);
-      selectFuzzy('#hsc_board', p.hsc.board);
-      setVal('#hsc_roll', p.hsc.roll);
-      setVal('#hsc_result', p.hsc.gpa);
-      selectFuzzy('#hsc_group', p.hsc.group);
-      setVal('#hsc_year', p.hsc.year);
-    }
-    if (p.graduation) {
-      selectFuzzy('#gra_exam', p.graduation.examination);
-      selectFuzzy('#gra_institute', p.graduation.university);
-      setVal('#gra_roll', p.graduation.roll);
-      setVal('#gra_result', p.graduation.cgpa);
-      selectFuzzy('#gra_subject', p.graduation.subject);
-      setVal('#gra_year', p.graduation.passing_year);
-    }
-    var chk = document.querySelector('#agree, #declaration, input[type="checkbox"]');
-    if (chk && !chk.checked) { chk.checked = true; chk.dispatchEvent(new Event('change', { bubbles: true })); }
-    alert('✅ Teletalk Form Autofilled Successfully!');
-  })();`;
-}
+// Removed: the old bookmarklet embedded the complete profile in the page
+// and clipboard. Autofill now runs on the paired PC or the server-side route.
 
 window.openAndAutofillInUserBrowser = async function (safeId, url, postTitle) {
-  let profile = {};
-  try {
-    const saved = localStorage.getItem("teletalk_profile");
-    if (saved) profile = JSON.parse(saved);
-  } catch (_) {}
-  if (!profile || !profile.name_en) {
-    try {
-      const res = await fetch("/data/profile.json");
-      if (res.ok) profile = await res.json();
-    } catch (_) {}
-  }
-
-  const js = generateAutofillBookmarkletCode(profile);
-  try {
-    await navigator.clipboard.writeText(js);
-    showToast("📋 Autofill script copied to clipboard! Opening portal in new tab...", "success");
-  } catch (_) {
-    showToast("Opening portal in new tab...", "info");
-  }
-
-  const textEl = document.getElementById(`term-text-${safeId}`);
-  if (textEl) {
-    const time = new Date().toLocaleTimeString();
-    const l1 = document.createElement("div");
-    l1.textContent = `[${time}] 📋 Copied 1-click autofill script to clipboard!`;
-    l1.style.color = "#34d399";
-    textEl.appendChild(l1);
-
-    const l2 = document.createElement("div");
-    l2.textContent = `[${time}] 🌐 Opening Teletalk portal in a new tab...`;
-    l2.style.color = "#38bdf8";
-    textEl.appendChild(l2);
-
-    const l3 = document.createElement("div");
-    l3.textContent = `[${time}] 💡 Tip: On the application form, press F12 -> Console -> Paste (Ctrl+V) -> Enter to fill instantly!`;
-    l3.style.color = "#fbbf24";
-    textEl.appendChild(l3);
-    textEl.scrollTop = textEl.scrollHeight;
-  }
-
-  const w = window.open(url, "_blank");
-  if (!w) {
-    window.location.href = url;
+  // The profile stays encrypted on the server. The paired PC (or the
+  // control-plane queue) fills the form; nothing sensitive is copied to the
+  // clipboard or the page.
+  const queued = await queueControlCommand("apply.prepare", {
+    payload: {
+      jobId: String(safeId || url).slice(0, 200),
+      url,
+      postTitle: postTitle || "",
+    },
+    label: "Autofill",
+    showTerminal: true,
+  });
+  if (!queued.ok) {
+    showMobileDispatchModal("apply.prepare", "Autofill", {
+      jobId: String(safeId || url).slice(0, 200),
+      url,
+      postTitle: postTitle || "",
+    });
   }
 };
 
-async function loadBookmarklet() {
+let activeInlineAutofillPoller = null;
+let agentQueueHealthCache = null;
+
+async function agentQueueHealth(force = false) {
+  if (!force && agentQueueHealthCache) return agentQueueHealthCache;
   try {
-    let profile = {};
-    try {
-      const saved = localStorage.getItem("teletalk_profile");
-      if (saved) profile = JSON.parse(saved);
-    } catch (_) {}
-    if (!profile || !profile.name_en) {
-      const res = await fetch("/data/profile.json");
-      if (res.ok) profile = await res.json();
+    const res = await fetch("/api/health", { headers: { Accept: "application/json" } });
+    if (!res.ok) {
+      agentQueueHealthCache = { available: false };
+      return agentQueueHealthCache;
     }
-    bookmarkletCode = generateAutofillBookmarkletCode(profile);
-    const link = document.getElementById("linkBookmarklet");
-    if (link) {
-      link.href = "javascript:" + encodeURIComponent(bookmarkletCode);
-    }
-  } catch (e) {
-    console.error("Failed to load bookmarklet:", e);
+    const data = await res.json().catch(() => ({}));
+    agentQueueHealthCache = { available: Boolean(data && data.d1), ...data };
+  } catch (_) {
+    agentQueueHealthCache = { available: false };
   }
+  return agentQueueHealthCache;
 }
 
-let activeInlineAutofillPoller = null;
+// Queue an apply.prepare command on the Cloudflare control plane and stream the
+// agent logs back into the inline terminal. Returns false when the control plane
+// is unavailable so the caller can use the legacy local/cloud flow.
+async function runAgentAutofillQueue({
+  safeId,
+  url,
+  postTitle,
+  textEl,
+  btn,
+  fallbackEl,
+  appendInlineTerm,
+}) {
+  const health = await agentQueueHealth();
+  if (!health.available) return false;
+
+  let command;
+  try {
+    const res = await fetch("/api/commands", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({
+        type: "apply.prepare",
+        payload: {
+          jobId: String(safeId || url).slice(0, 200),
+          url,
+          postTitle: postTitle || "",
+        },
+        idempotencyKey: `apply:${String(url).slice(0, 170)}:${Date.now()}`,
+      }),
+    });
+    if (res.status === 503 || res.status === 404) return false;
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.command) {
+      appendInlineTerm(
+        `Agent queue rejected the job: ${data.error || `HTTP ${res.status}`}`,
+        false,
+        true
+      );
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "Retry autofill";
+      }
+      return true;
+    }
+    command = data.command;
+  } catch (_) {
+    return false;
+  }
+
+  appendInlineTerm(`Queued on the control plane (${String(command.id).slice(0, 16)}...).`);
+  if (!Number(health.agentsOnline)) {
+    appendInlineTerm(
+      "No local agent is online yet. The command will run when one reconnects.",
+      false,
+      true
+    );
+  }
+
+  let lastSeq = 0;
+  let polls = 0;
+  let finished = false;
+  let poller = null;
+
+  const setButton = (label, disabled) => {
+    if (!btn) return;
+    btn.disabled = disabled;
+    btn.textContent = label;
+  };
+
+  const linkScreenshot = (shotId) => {
+    if (!textEl || !shotId) return;
+    const line = document.createElement("div");
+    line.appendChild(document.createTextNode(`[${new Date().toLocaleTimeString()}] `));
+    const link = document.createElement("a");
+    link.href = `/api/screenshots/${encodeURIComponent(shotId)}`;
+    link.target = "_blank";
+    link.rel = "noopener";
+    link.textContent = "Open review screenshot";
+    link.style.color = "#38bdf8";
+    link.style.textDecoration = "underline";
+    line.appendChild(link);
+    textEl.appendChild(line);
+    textEl.scrollTop = textEl.scrollHeight;
+  };
+
+  const finish = (ok, message) => {
+    if (finished) return;
+    finished = true;
+    if (poller) clearInterval(poller);
+    if (activeInlineAutofillPoller === poller) activeInlineAutofillPoller = null;
+    if (message) appendInlineTerm(message, ok, !ok);
+    setButton(ok ? "Ready to review" : "Retry autofill", false);
+  };
+
+  const tick = async () => {
+    if (finished) return;
+    polls += 1;
+    try {
+      const res = await fetch(`/api/commands/${encodeURIComponent(command.id)}`, {
+        headers: { Accept: "application/json" },
+      });
+      if (!res.ok) {
+        if (res.status === 404) finish(false, "Command disappeared from the control plane.");
+        return;
+      }
+      const data = await res.json().catch(() => ({}));
+      const cmd = data.command;
+      for (const ev of Array.isArray(data.events) ? data.events : []) {
+        if (Number(ev.seq) > lastSeq) {
+          lastSeq = Number(ev.seq);
+          appendInlineTerm(ev.message, false, ev.level === "error");
+        }
+      }
+      if (!cmd) return;
+
+      const shotId = cmd.result && cmd.result.screenshotId;
+      if (cmd.status === "ready_for_review") {
+        if (shotId) linkScreenshot(shotId);
+        finish(
+          true,
+          "Form filled. Review the screenshot and click Submit yourself on the portal."
+        );
+        showToast("Agent finished. Review and submit manually.", "success");
+      } else if (cmd.status === "needs_login") {
+        if (shotId) linkScreenshot(shotId);
+        finish(
+          false,
+          cmd.error || "Portal login required. Open Devices and queue a Portal login command."
+        );
+      } else if (["failed", "cancelled", "expired"].includes(cmd.status)) {
+        if (shotId) linkScreenshot(shotId);
+        finish(false, cmd.error || `Command ${cmd.status}.`);
+        if (fallbackEl) {
+          fallbackEl.style.display = "flex";
+          fallbackEl.innerHTML =
+            '<a href="/devices.html" class="btn btn-secondary" style="font-size:12px;padding:6px 12px;">Open Devices</a>';
+        }
+      } else if (cmd.status === "queued" && polls >= 40) {
+        finish(
+          false,
+          "Still queued. Open Devices to check which agent is online; the command will run when one connects."
+        );
+      } else if (polls >= 240) {
+        finish(false, "Timed out waiting for the agent. Open Devices to inspect the command.");
+      }
+    } catch (_) {
+      // Transient network error. Keep polling; close() will stop eventually.
+    }
+  };
+
+  poller = setInterval(tick, 1500);
+  activeInlineAutofillPoller = poller;
+  tick();
+  return true;
+}
 
 window.runInlineAutofill = async function (safeId, url, postTitle) {
   const pill = document.getElementById(`term-pill-${safeId}`);
@@ -1486,6 +2412,34 @@ window.runInlineAutofill = async function (safeId, url, postTitle) {
     clearInterval(activeInlineAutofillPoller);
     activeInlineAutofillPoller = null;
   }
+
+  // Hosted dashboard: prefer this PC's local helper when it is running.
+  if (!isLoopbackPage()) {
+    const bridge = await probeLocalBridge();
+    updateBridgeStatus();
+    if (bridge.available) {
+      const handledByBridge = await runBridgeAutofill({
+        url,
+        postTitle,
+        textEl,
+        btn,
+        appendInlineTerm,
+      });
+      if (handledByBridge) return;
+    }
+  }
+
+  const handledByAgentQueue = await runAgentAutofillQueue({
+    safeId,
+    url,
+    postTitle,
+    textEl,
+    btn,
+    fallbackEl,
+    appendInlineTerm,
+  });
+  if (handledByAgentQueue) return;
+
   try {
     const res = await fetch("/api/autofill/launch", {
       method: "POST",
@@ -1553,12 +2507,6 @@ window.runInlineAutofill = async function (safeId, url, postTitle) {
   if (!handledLocal) {
     appendInlineTerm("☁️ Connecting to Cloudflare Playwright edge isolate...");
 
-    // Get applicant profile from localStorage or fallback
-    let applicantProfile = null;
-    try {
-      const saved = localStorage.getItem("teletalk_profile");
-      if (saved) applicantProfile = JSON.parse(saved);
-    } catch (_) {}
 
     const progressSteps = [
       "🔍 Launching headless Chromium session in Cloudflare global network...",
@@ -1578,7 +2526,7 @@ window.runInlineAutofill = async function (safeId, url, postTitle) {
       const cfRes = await fetch("/api/autofill/run", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url, postTitle, profile: applicantProfile }),
+        body: JSON.stringify({ url, postTitle }),
       });
       clearInterval(progressTimer);
       const cfData = await cfRes.json();
@@ -1604,9 +2552,9 @@ window.runInlineAutofill = async function (safeId, url, postTitle) {
           fallbackEl.style.flexDirection = "column";
           fallbackEl.style.gap = "6px";
           fallbackEl.innerHTML = `
-            <div style="color: #fbbf24; font-size: 10px;">⚡ Teletalk network firewall reset foreign cloud connection. Run directly in your browser:</div>
+            <div style="color: #fbbf24; font-size: 10px;">⚡ Teletalk blocked the cloud connection. Retry on your paired PC:</div>
             <button class="btn btn-primary btn-sm" onclick="openAndAutofillInUserBrowser('${safeId}', '${escapeHtml(url)}', '${escapeHtml(postTitle)}')" style="width: 100%; justify-content: center; font-size: 11px; padding: 6px 12px; background: #2563eb;">
-              🚀 1-Click Open & Autofill in My Browser
+              🖥️ Run autofill on paired PC
             </button>
           `;
         }
@@ -1623,7 +2571,7 @@ window.runInlineAutofill = async function (safeId, url, postTitle) {
         fallbackEl.style.display = "block";
         fallbackEl.innerHTML = `
           <button class="btn btn-primary btn-sm" onclick="openAndAutofillInUserBrowser('${safeId}', '${escapeHtml(url)}', '${escapeHtml(postTitle)}')" style="width: 100%; justify-content: center; font-size: 11px; padding: 6px 12px; background: #2563eb; margin-top: 4px;">
-            🚀 1-Click Open & Autofill in My Browser
+            🖥️ Run autofill on paired PC
           </button>
         `;
       }
@@ -1894,6 +2842,22 @@ async function executeCloudflarePlaywright() {
 // UI Event Handlers
 // -------------------------------------------------------------
 function setupEventListeners() {
+  // Confirmation popup
+  const confirmModal = document.getElementById("modalConfirm");
+  if (confirmModal) {
+    document.getElementById("btnConfirmOk")?.addEventListener("click", () => closeConfirmDialog(true));
+    document.getElementById("btnConfirmCancel")?.addEventListener("click", () => closeConfirmDialog(false));
+    document.getElementById("btnConfirmClose")?.addEventListener("click", () => closeConfirmDialog(false));
+    confirmModal.addEventListener("click", (e) => {
+      if (e.target === confirmModal) closeConfirmDialog(false);
+    });
+  }
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && confirmModal && confirmModal.style.display !== "none") {
+      closeConfirmDialog(false);
+    }
+  });
+
   // Mobile Quick Drawer & Mobile Menu Trigger
   const btnToggleMobileMenu = document.getElementById("btnToggleMobileMenu");
   const drawerBackdrop = document.getElementById("mobileDrawerBackdrop");
@@ -2022,13 +2986,26 @@ function setupEventListeners() {
       const org = document.getElementById("appliedInputOrg").value.trim();
       const rollNo = document.getElementById("appliedInputRoll").value.trim();
       const trackingNo = document.getElementById("appliedInputTracking").value.trim();
+      const paid = Boolean(document.getElementById("appliedInputPaid")?.checked);
+
+      if (!jobId) {
+        showToast("⚠️ Job ID is required.", "error");
+        return;
+      }
+
+      const confirmed = await showConfirmDialog({
+        title: "Save Applied Bank Job?",
+        message: `Track Job ID ${jobId}${paid ? " with the application fee marked as paid" : ""} and watch for exam/result notices?`,
+        confirmLabel: "➕ Save & Track",
+      });
+      if (!confirmed) return;
 
       const btn = document.getElementById("btnAddAppliedJobSubmit");
       btn.disabled = true;
       btn.textContent = "Saving & Checking...";
 
       try {
-        const res = await fetch("/api/bb/applied-jobs", {
+        const res = await fetch("/api/applied-jobs", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -2037,6 +3014,8 @@ function setupEventListeners() {
             organization: org,
             rollNo,
             trackingNo,
+            paid,
+            source: "bb",
             sendEmailImmediately: true,
           }),
         });
@@ -2047,8 +3026,10 @@ function setupEventListeners() {
           const matchMsg = data.matchedNoticesCount > 0 
             ? ` Found ${data.matchedNoticesCount} official notice(s)!${data.emailSent ? " ✉️ Alert sent to your email!" : ""}`
             : " No notices yet — we will monitor and email you as soon as one appears!";
-          showToast(`⭐ Tracked Job ID ${jobId}.${matchMsg}`, "success");
+          const paidMsg = paid ? " Marked as fee paid." : "";
+          showToast(`⭐ Tracked Job ID ${jobId}.${paidMsg}${matchMsg}`, "success");
           await openNoticeBoardModal();
+          await refreshAppliedState();
           if (data.matchedNoticesCount > 0) {
             setNoticeTab("applied");
           }
@@ -2076,7 +3057,7 @@ function setupEventListeners() {
       btnRefreshNotices.innerHTML = `<span class="spinner" style="width:12px;height:12px;display:inline-block;margin-right:4px;"></span> Syncing...`;
       showToast("Syncing notices from Bangladesh Bank...", "info");
       try {
-        await fetch("/api/bb/scrape", { method: "POST" });
+        await runScanAction("scan.bb", { label: "BB notices" });
         setTimeout(async () => {
           await openNoticeBoardModal();
           await loadOverview();
@@ -2101,11 +3082,7 @@ function setupEventListeners() {
       document.getElementById("terminalSection").style.display = "block";
       showToast("🏦 Syncing Bangladesh Bank jobs...", "info");
       try {
-        const res = await fetch("/api/bb/scrape", { method: "POST" });
-        const data = await res.json();
-        if (!data.success) {
-          showToast(data.message, "error");
-        }
+        await runScanAction("scan.bb", { label: "BB scan" });
       } catch (err) {
         showToast("Failed to start BB sync: " + err.message, "error");
       } finally {
@@ -2142,12 +3119,12 @@ function setupEventListeners() {
     navigator.clipboard.writeText(cmd);
     showToast("CLI command copied to clipboard!", "success");
   });
-  document.getElementById("btnCopyBookmarkletScript").addEventListener("click", () => {
-    if (bookmarkletCode) {
-      navigator.clipboard.writeText(bookmarkletCode);
-      showToast("Console Autofill script copied to clipboard! Paste into browser F12 Console.", "success");
-    }
-  });
+  const btnCopyBookmarkletScript = document.getElementById("btnCopyBookmarkletScript");
+  if (btnCopyBookmarkletScript) {
+    btnCopyBookmarkletScript.addEventListener("click", () => {
+      showToast("Bookmarklet autofill was removed for security. Use the paired PC instead.", "info");
+    });
+  }
 
   // Send alert modal
   document.getElementById("btnCloseSendAlert").addEventListener("click", () => {
@@ -2194,12 +3171,14 @@ function setupEventListeners() {
   const clearBtn = document.getElementById("btnClearSearch");
   searchInput.addEventListener("input", (e) => {
     clearBtn.style.display = e.target.value ? "block" : "none";
-    renderJobs(allJobs);
+    if (currentFilter === "applied") renderAppliedJobs();
+    else renderJobs(allJobs);
   });
   clearBtn.addEventListener("click", () => {
     searchInput.value = "";
     clearBtn.style.display = "none";
-    renderJobs(allJobs);
+    if (currentFilter === "applied") renderAppliedJobs();
+    else renderJobs(allJobs);
   });
 
   // Keywords Modal

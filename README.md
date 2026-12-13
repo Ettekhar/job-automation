@@ -6,7 +6,20 @@ Automated Bangladeshi Government CSE/IT Job Radar that monitors [alljobs.teletal
 
 ## 🚀 Quick Start (Web Dashboard)
 
-Start the local control center:
+### First time on a machine
+
+Requires **Node.js 20+**.
+
+```bash
+npm install
+npx playwright install chromium
+# Copy .env.example to .env, then set DASHBOARD_PASS and your SMTP values
+```
+
+On Windows you can also just double-click **`start-dashboard.bat`** — it installs
+dependencies if needed and opens the dashboard for you.
+
+### Start the local control center
 
 ```bash
 npm run dashboard
@@ -14,6 +27,17 @@ npm run dashboard
 
 Open your browser at:
 👉 **[http://localhost:3000](http://localhost:3000)**
+
+Log in with `DASHBOARD_USER` / `DASHBOARD_PASS` from `.env` (default user:
+`admin`).
+
+Quick checks:
+
+```bash
+npm test          # unit + integration tests
+npm run check:bb  # scrape the Bangladesh Bank portal from this PC
+npm run build     # regenerate public/data and dist
+```
 
 ### Dashboard Features:
 - 📊 **Real-time Overview & Stats**: Total jobs discovered, active CSE/IT keyword matches, last scrape duration, and seen job count.
@@ -127,3 +151,14 @@ Remove it with: `Unregister-ScheduledTask -TaskName "BB Portal Job Scan" -Confir
 Optional (advanced): if you ever get a Bangladeshi residential proxy, set
 `BB_PROXY_URL=http://user:pass@host:port` in `.env` (and/or as the
 `BB_PROXY_URL` GitHub secret) and the GitHub cron will scan BB directly too.
+
+---
+
+## 🏗️ Planned architecture: Cloudflare control plane + local agents
+
+The next architecture is documented in
+[docs/agent-architecture.md](docs/agent-architecture.md). It keeps Cloudflare
+as the login/dashboard/data layer and runs Playwright work on local agents
+(home server, Windows PC, Android fallback) that connect outbound — no port
+forwarding. Data moves from git commits to D1, with git kept for code and
+backup.

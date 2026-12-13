@@ -225,9 +225,18 @@ export async function deleteProfile(email = null) {
   }
 }
 
-// Applied Bank Jobs API
+// Applied Jobs API (all sources: bank/BB and Teletalk)
 export async function getAppliedJobs() {
-  return await readJson(APPLIED_JOBS_PATH, []);
+  const jobs = await readJson(APPLIED_JOBS_PATH, []);
+  // Records created before the paid/source fields existed are still valid
+  // applications, so default them to applied + unpaid + bank.
+  return jobs.map((job) => ({
+    ...job,
+    source: job.source || "bb",
+    applied: job.applied === undefined ? true : Boolean(job.applied),
+    paid: Boolean(job.paid),
+    paidAt: job.paidAt || null,
+  }));
 }
 
 export async function saveAppliedJobs(jobsList) {
@@ -238,33 +247,63 @@ export async function saveAppliedJobs(jobsList) {
 export async function addOrUpdateAppliedJob(jobData) {
   const jobs = await getAppliedJobs();
   const normalizedJobId = String(jobData.jobId || "").trim();
+  const source = jobData.source || "bb";
   const index = jobs.findIndex(
-    (j) => (jobData.id && j.id === jobData.id) || (normalizedJobId && String(j.jobId).trim() === normalizedJobId)
+    (j) =>
+      (jobData.id && j.id === jobData.id) ||
+      (normalizedJobId &&
+        String(j.jobId).trim() === normalizedJobId &&
+        (j.source || "bb") === source)
   );
 
   const now = new Date().toISOString();
+  const existing = index !== -1 ? jobs[index] : null;
+  const paid = jobData.paid !== undefined ? Boolean(jobData.paid) : Boolean(existing?.paid);
   const entry = {
-    id: jobData.id || `applied_${normalizedJobId || Date.now()}`,
-    jobId: normalizedJobId,
-    title: jobData.title || "Bank Post",
-    organization: jobData.organization || "Bangladesh Bank / BSCS",
-    rollNo: jobData.rollNo || "",
-    trackingNo: jobData.trackingNo || "",
-    appliedDate: jobData.appliedDate || now.split("T")[0],
-    notes: jobData.notes || "",
-    source: "bb",
+    id: jobData.id || existing?.id || `applied_${normalizedJobId || Date.now()}`,
+    jobId: normalizedJobId || existing?.jobId || "",
+    title: jobData.title || existing?.title || "Job Post",
+    organization: jobData.organization || existing?.organization || "Government Portal",
+    rollNo: jobData.rollNo !== undefined ? jobData.rollNo : existing?.rollNo || "",
+    trackingNo: jobData.trackingNo !== undefined ? jobData.trackingNo : existing?.trackingNo || "",
+    appliedDate: jobData.appliedDate || existing?.appliedDate || now.split("T")[0],
+    notes: jobData.notes !== undefined ? jobData.notes : existing?.notes || "",
+    source,
+    applied: jobData.applied !== undefined ? Boolean(jobData.applied) : existing?.applied ?? true,
+    paid,
+    paidAt: paid ? jobData.paidAt || existing?.paidAt || now : null,
     updatedAt: now,
   };
 
   if (index !== -1) {
-    jobs[index] = { ...jobs[index], ...entry };
+    jobs[index] = { ...existing, ...entry, createdAt: existing.createdAt || now };
   } else {
     entry.createdAt = now;
     jobs.unshift(entry);
   }
 
   await writeJson(APPLIED_JOBS_PATH, jobs);
-  return entry;
+  return index !== -1 ? jobs[index] : entry;
+}
+
+export async function updateAppliedJob(idOrJobId, updates = {}) {
+  const jobs = await getAppliedJobs();
+  const index = jobs.findIndex(
+    (j) => j.id === idOrJobId || String(j.jobId).trim() === String(idOrJobId).trim()
+  );
+  if (index === -1) return null;
+
+  const now = new Date().toISOString();
+  const current = jobs[index];
+  const next = { ...current, ...updates, updatedAt: now };
+  if (updates.applied !== undefined) next.applied = Boolean(updates.applied);
+  if (updates.paid !== undefined) {
+    next.paid = Boolean(updates.paid);
+    next.paidAt = next.paid ? current.paidAt || now : null;
+  }
+  jobs[index] = next;
+  await writeJson(APPLIED_JOBS_PATH, jobs);
+  return next;
 }
 
 export async function deleteAppliedJob(idOrJobId) {

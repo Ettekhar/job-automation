@@ -222,6 +222,52 @@
       color: var(--text-main);
       background: rgba(99, 102, 241, 0.1);
     }
+    /* Phone layout: keep the floating save bar inside the viewport and make
+       the form comfortable to type in without iOS zoom. */
+    @media (max-width: 640px) {
+      .profile-container { padding-left: 14px; padding-right: 14px; padding-bottom: 190px; }
+      .profile-header-card { padding: 18px; align-items: flex-start; }
+      .profile-title-area h1 { font-size: 20px; }
+      .section-card { padding: 16px; }
+      .form-grid-2, .form-grid-3, .form-grid-4 { grid-template-columns: 1fr; gap: 12px; }
+      .floating-action-bar {
+        left: 8px;
+        right: 8px;
+        bottom: 8px;
+        transform: none;
+        width: auto;
+        padding: 10px 12px;
+        flex-direction: column;
+        align-items: stretch;
+        gap: 8px;
+      }
+      .floating-action-bar > div { width: 100%; }
+      .floating-action-bar > div:first-child { justify-content: space-between; }
+      .floating-action-bar > div:last-child {
+        display: grid !important;
+        grid-template-columns: 1fr 1fr 1.2fr;
+        gap: 6px;
+      }
+      .floating-action-bar .btn {
+        width: 100%;
+        padding: 9px 6px !important;
+        font-size: 11px !important;
+        white-space: nowrap;
+        justify-content: center;
+      }
+      #stickyStatusNote { display: none; }
+      .profile-container input,
+      .profile-container select,
+      .profile-container textarea {
+        font-size: 16px !important;
+      }
+      .section-header { flex-wrap: wrap; gap: 10px; }
+      .section-header .copy-btn-inline { flex: 1 1 auto; }
+    }
+    @media (max-width: 380px) {
+      .floating-action-bar > div:last-child { grid-template-columns: 1fr 1fr; }
+      #btnDeleteProfile { grid-column: 1 / -1; }
+    }
   </style>
 </head>
 <body>
@@ -236,7 +282,7 @@
         </div>
         <div class="brand-text">
           <div class="brand-title">Applicant <span class="gradient-text">Profile Manager</span></div>
-          <div class="brand-subtitle">Teletalk Form Automation & Bookmarklet Source (config/profile.json)</div>
+          <div class="brand-subtitle">Encrypted Applicant Profile</div>
         </div>
       </div>
 
@@ -251,7 +297,7 @@
         <button type="button" class="btn btn-outline" id="btnTopClearEmpty" title="Reset all inputs to empty for a clean slate">
           <span>🧹 Clear / New</span>
         </button>
-        <button type="button" class="btn btn-primary" id="btnTopSave" title="Save profile to config/profile.json">
+        <button type="button" class="btn btn-primary" id="btnTopSave" title="Save profile to your encrypted account">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"></path><polyline points="17 21 17 13 7 13 7 21"></polyline><polyline points="7 3 7 8 15 8"></polyline></svg>
           <span>Save Profile</span>
         </button>
@@ -266,11 +312,16 @@
     <div id="profileAlertBanner" class="banner-alert info">
       <div style="display: flex; align-items: center; gap: 10px;">
         <span style="font-size: 18px;">💡</span>
-        <span id="profileAlertText">Loading applicant profile from <code>config/profile.json</code>...</span>
+        <span id="profileAlertText">Loading your encrypted applicant profile...</span>
       </div>
-      <div id="profileBadgePill" class="profile-status-badge">
-        <span class="status-dot green"></span>
-        <span id="profileBadgeText">Checking...</span>
+      <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+        <button type="button" class="btn btn-secondary btn-sm" id="btnRecoverLegacyTop" title="Read a profile saved by an older version of this page">
+          Recover browser copy
+        </button>
+        <div id="profileBadgePill" class="profile-status-badge">
+          <span class="status-dot green"></span>
+          <span id="profileBadgeText">Checking...</span>
+        </div>
       </div>
     </div>
 
@@ -841,43 +892,37 @@
             <span>Auto-answer "Yes" to Computer Literacy / MS Office / IT Proficiency questions on circular forms</span>
           </label>
           <p style="font-size: 12px; color: var(--text-dim); margin-left: 26px;">
-            Teletalk circulars frequently have mandatory dropdowns asking: <em>"Do you have computer typing/literacy skills?"</em>. When checked, the autofill engine and bookmarklet will automatically select "Yes".
+            Teletalk circulars frequently have mandatory dropdowns asking: <em>"Do you have computer typing/literacy skills?"</em>. When checked, the autofill engine will automatically select "Yes".
           </p>
         </div>
       </div>
 
-      <!-- 10. RAW JSON & BOOKMARKLET GENERATOR -->
+      <!-- 10. Encrypted profile preview -->
       <div class="section-card">
         <div class="section-header">
           <div class="section-title">
-            <span>⚡ 10. Instant In-Browser Bookmarklet & JSON Source</span>
+            <span>10. Encrypted Profile Data</span>
           </div>
-          <div style="display: flex; gap: 10px;">
-            <button type="button" class="copy-btn-inline" id="btnCopyJson">
-              📋 Copy JSON
-            </button>
-            <button type="button" class="copy-btn-inline" id="btnDownloadJson">
-              💾 Download profile.json
-            </button>
-          </div>
-        </div>
-
-        <div style="margin-bottom: 16px;">
-          <p style="font-size: 13px; color: var(--text-muted); margin-bottom: 10px;">
-            Drag this bookmarklet button to your browser bookmarks bar. Then, whenever you open any Teletalk job application form in any browser tab, click the bookmark to fill your entire form in 1 second!
-          </p>
-          <div style="display: flex; gap: 12px; align-items: center; flex-wrap: wrap;">
-            <a id="profileBookmarkletLink" href="#" class="btn btn-emerald" style="cursor: grab; font-weight: 700; padding: 10px 18px;" title="Drag me to your Bookmarks Bar!">
-              📌 ⚡ Autofill Teletalk Form
-            </a>
-            <button type="button" class="btn btn-secondary" id="btnCopyBookmarklet">
-              📋 Copy Bookmarklet Script
-            </button>
+          <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+            <button type="button" class="copy-btn-inline" id="btnRecoverLegacy">Recover browser copy</button>
+            <button type="button" class="copy-btn-inline" id="btnImportProfile">Import backup</button>
+            <button type="button" class="copy-btn-inline" id="btnCopyJson">Copy JSON</button>
+            <button type="button" class="copy-btn-inline" id="btnDownloadJson">Download backup</button>
+            <input type="file" id="importProfileFile" accept="application/json,.json" style="display: none;">
           </div>
         </div>
-
+        <p style="font-size: 13px; line-height: 1.6; color: var(--text-muted); margin-bottom: 12px;">
+          Your profile is encrypted on the server and is not saved in this browser.
+          Sign in with the same account on your phone to see exactly the same data.
+          Autofill runs on your paired PC; your profile is never embedded in a
+          bookmarklet or copied to the clipboard automatically. Backups you copy
+          or download are unencrypted, so keep them private. If this page is
+          empty but you saved a profile in this browser before, click
+          <strong>Recover browser copy</strong>. To move a backup from another
+          browser, click <strong>Import backup</strong>.
+        </p>
         <label style="font-size: 11.5px; font-weight: 600; color: var(--text-muted); display: block; margin-bottom: 6px;">
-          Live Raw JSON Representation (written to config/profile.json on Save):
+          Live JSON preview (this browser tab only):
         </label>
         <div class="json-preview-box" id="jsonPreviewDisplay">{/* Live JSON will appear here */}</div>
       </div>
@@ -888,11 +933,11 @@
     <div class="floating-action-bar">
       <div style="display: flex; align-items: center; gap: 12px;">
         <span style="font-size: 13px; font-weight: 700; color: var(--text-main);" id="stickyApplicantName">Applicant Profile</span>
-        <span style="font-size: 11.5px; color: var(--text-muted); display: inline-block;" id="stickyStatusNote">Saved in config/profile.json</span>
+        <span style="font-size: 11.5px; color: var(--text-muted); display: inline-block;" id="stickyStatusNote">Encrypted account profile</span>
       </div>
 
       <div style="display: flex; align-items: center; gap: 10px;">
-        <button type="button" class="btn btn-outline btn-sm" id="btnDeleteProfile" style="border-color: rgba(244, 63, 94, 0.4); color: #f43f5e;" title="Permanently delete config/profile.json">
+        <button type="button" class="btn btn-outline btn-sm" id="btnDeleteProfile" style="border-color: rgba(244, 63, 94, 0.4); color: #f43f5e;" title="Permanently delete your encrypted profile">
           🗑️ Delete Profile
         </button>
         <button type="button" class="btn btn-secondary btn-sm" id="btnClearForm" title="Clear all fields">

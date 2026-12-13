@@ -49,8 +49,12 @@ $log = Join-Path $repoRoot "data\bb-local-run.log"
 if (-not (Test-Path (Split-Path $log))) { New-Item -ItemType Directory -Path (Split-Path $log) -Force | Out-Null }
 
 # Keep the log from growing forever (trim to last ~200 lines over 1 MB).
+# Write to a temp file and swap it in: rewriting $log in place fails when the
+# scheduled task's own output redirect still holds the file open.
 if ((Test-Path $log) -and ((Get-Item $log).Length -gt 1MB)) {
-    Get-Content $log -Tail 200 | Set-Content $log
+    $logTmp = "$log.tmp"
+    Get-Content $log -Tail 200 | Set-Content $logTmp -Encoding UTF8
+    Move-Item -Path $logTmp -Destination $log -Force
 }
 
 function Log([string]$msg) {
@@ -80,7 +84,10 @@ function Resolve-RebaseIfNeeded([string]$context) {
     for ($r = 1; $r -le 8; $r++) {
         node (Join-Path $repoRoot "scripts\lib\resolveDataConflict.mjs") 2>&1 |
             ForEach-Object { Add-Content -Path $log -Value "    $_" -Encoding UTF8 }
-        Run "git" @("add", "-A") | Out-Null
+        # Only stage generated data. A bare "git add -A" here used to sweep
+        # unrelated untracked work (agent/, src/, .github/, build artifacts)
+        # into the next "chore(data)" commit.
+        Run "git" @("add", "-A", "--", "data", "public/data", "public/api") | Out-Null
         Run "git" @("-c", "core.editor=true", "-c", "user.name=bb-local-runner", "-c", "user.email=bb-local-runner@users.noreply.github.com", "rebase", "--continue") | Out-Null
         if (-not (Test-RebaseOrMergeInProgress)) { Log "conflicts resolved ($context)"; return }
     }
@@ -117,8 +124,9 @@ if ($branchName -and ($branchName -ne "main")) {
 }
 
 # 1. Latest state from GitHub (seen-jobs etc. updated by the GH cron).
-$pullCode = Run "git" @("pull", "--rebase", "--autostash")
-if ($pullCode -ne 0) { Resolve-RebaseIfNeeded "startup pull" }
+#    Fetch only: the final step squashes this run's data onto the remote tip
+#    as one commit, so there is no 100+ commit rebase to conflict with.
+Run "git" @("fetch", "origin", "main") | Out-Null
 
 # 2. Make sure dependencies exist / are current.
 if (-not (Test-Path (Join-Path $repoRoot "node_modules"))) {
@@ -132,36 +140,29 @@ Run "node" @("scripts/scrape.mjs", "--bb-only")
 # 4. Rebuild static dashboard data.
 Run "npm" @("run", "build")
 
-# 5. Push updated data back to GitHub (only if something changed).
-Run "git" @("add", "data", "public/data", "public/api")
+# 5. Publish this run's data as ONE commit on top of the remote tip.
+#    Rebasing 100+ historical data commits conflicts on scrape-history.json
+#    every time and can wedge the runner. Resetting to origin/main keeps the
+#    working tree (the fresh scan) and commits only the generated data.
+Run "git" @("fetch", "origin", "main") | Out-Null
+Run "git" @("reset", "origin/main") | Out-Null
+Run "git" @("add", "data", "public/data", "public/api") | Out-Null
 & git diff --staged --quiet
 if ($LASTEXITCODE -ne 0) {
-    Run "git" @("-c", "user.name=bb-local-runner", "-c", "user.email=bb-local-runner@users.noreply.github.com", "commit", "-m", "chore(data): local Bangladesh Bank portal scan")
+    Run "git" @("-c", "user.name=bb-local-runner", "-c", "user.email=bb-local-runner@users.noreply.github.com", "commit", "-m", "chore(data): local Bangladesh Bank portal scan") | Out-Null
     $pushed = $false
     for ($i = 1; $i -le 3; $i++) {
-        $pullCode = Run "git" @("pull", "--rebase", "--autostash")
-        if ($pullCode -ne 0) {
-            Resolve-RebaseIfNeeded "push attempt $i"
-            # A conflict-merge can leave the derived dashboard files stale;
-            # rebuild them from the merged data before pushing.
-            Run "npm" @("run", "build")
-            Run "git" @("add", "data", "public") | Out-Null
-            & git diff --staged --quiet
-            if ($LASTEXITCODE -ne 0) {
-                Run "git" @("commit", "--amend", "--no-edit") | Out-Null
-            }
-        }
         $code = Run "git" @("push")
         if ($code -eq 0) { Log "push ok (attempt $i)"; $pushed = $true; break }
         Log "push attempt $i failed - retrying in 10s"
         Start-Sleep -Seconds 10
-    }
-    # Final safety: never leave the repo mid-rebase or mid-merge.
-    if (Test-RebaseOrMergeInProgress) {
-        Log "final safety: aborting leftover rebase/merge"
-        if (Test-Path (Join-Path $repoRoot ".git\MERGE_HEAD")) { Run "git" @("merge", "--abort") | Out-Null }
-        if ((Test-Path (Join-Path $repoRoot ".git\rebase-merge")) -or (Test-Path (Join-Path $repoRoot ".git\rebase-apply"))) {
-            Run "git" @("rebase", "--abort") | Out-Null
+        # Someone pushed meanwhile: move onto their tip and recommit the data.
+        Run "git" @("fetch", "origin", "main") | Out-Null
+        Run "git" @("reset", "origin/main") | Out-Null
+        Run "git" @("add", "data", "public/data", "public/api") | Out-Null
+        & git diff --staged --quiet
+        if ($LASTEXITCODE -ne 0) {
+            Run "git" @("-c", "user.name=bb-local-runner", "-c", "user.email=bb-local-runner@users.noreply.github.com", "commit", "-m", "chore(data): local Bangladesh Bank portal scan") | Out-Null
         }
     }
     if (-not $pushed) { Log "WARNING: could not push data to GitHub after 3 attempts (next run will retry)" }

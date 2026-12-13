@@ -1,0 +1,843 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#0a0e1a">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="mobile-web-app-capable" content="yes">
+  <title>Devices & Agents · Job Radar</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/icons/icon-180.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+  <style>
+    .devices-main { display: flex; flex-direction: column; gap: 18px; padding: 20px 0 70px; }
+    .page-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 18px; flex-wrap: wrap; }
+    .page-head h1 { font-size: 26px; margin-bottom: 4px; }
+    .page-head p { color: var(--text-muted); font-size: 14px; max-width: 720px; }
+    .health-row { display: flex; gap: 8px; flex-wrap: wrap; }
+    .health-pill { display: inline-flex; align-items: center; gap: 7px; border: 1px solid var(--border-color); background: rgba(15, 23, 42, 0.8); border-radius: 999px; padding: 6px 12px; font-size: 12px; color: var(--text-muted); }
+    .health-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-dim); }
+    .health-dot.green { background: var(--emerald); box-shadow: 0 0 8px rgba(16, 185, 129, 0.7); }
+    .health-dot.red { background: var(--rose); }
+    .health-dot.amber { background: var(--amber); }
+    .grid-2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; }
+    @media (max-width: 860px) { .grid-2 { grid-template-columns: 1fr; } }
+    .panel { background: var(--bg-card); border: 1px solid var(--border-color); border-radius: var(--radius-lg); padding: 20px; box-shadow: var(--shadow-sm); backdrop-filter: var(--glass-blur); }
+    .panel h2 { font-size: 16px; margin-bottom: 6px; }
+    .panel .hint { color: var(--text-muted); font-size: 13px; line-height: 1.55; margin-bottom: 14px; }
+    .panel-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 14px; }
+    .panel-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .banner { border-radius: var(--radius-md); border: 1px solid rgba(245, 158, 11, 0.35); background: rgba(245, 158, 11, 0.08); color: #fcd34d; padding: 12px 14px; font-size: 13px; line-height: 1.55; }
+    .banner.error { border-color: rgba(244, 63, 94, 0.35); background: rgba(244, 63, 94, 0.08); color: #fda4af; }
+    .banner code { background: rgba(0, 0, 0, 0.25); padding: 1px 5px; border-radius: 5px; font-family: 'JetBrains Mono', monospace; }
+    .pair-box { margin-top: 14px; border: 1px dashed rgba(99, 102, 241, 0.5); border-radius: var(--radius-md); padding: 16px; background: rgba(99, 102, 241, 0.06); }
+    .pair-code { font-family: 'JetBrains Mono', monospace; font-size: 36px; letter-spacing: 8px; font-weight: 700; color: #c7d2fe; text-align: center; padding: 6px 0 2px 0; }
+    .pair-meta { text-align: center; color: var(--text-muted); font-size: 12px; margin-bottom: 12px; }
+    .pair-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+    .pair-cmd { margin-top: 12px; background: rgba(0, 0, 0, 0.35); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 10px 12px; font-family: 'JetBrains Mono', monospace; font-size: 11px; line-height: 1.5; color: #a5b4fc; white-space: pre-wrap; word-break: break-all; }
+    .fresh-pc { margin-top: 16px; padding: 14px; border: 1px solid rgba(56, 189, 248, 0.35); border-radius: var(--radius-md); background: rgba(56, 189, 248, 0.07); }
+    .fresh-pc-title { font-weight: 700; font-size: 14px; margin-bottom: 6px; }
+    .fresh-pc p { margin: 0 0 10px; font-size: 12px; line-height: 1.55; color: var(--text-muted); }
+    .fresh-pc-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .fresh-pc-note { font-size: 11px; color: var(--text-dim); }
+    .fresh-pc a { color: var(--accent, #38bdf8); }
+    .fresh-pc-help { margin-top: 10px; font-size: 11px; color: var(--text-dim); }
+    .fresh-pc-help summary { cursor: pointer; color: var(--accent, #38bdf8); font-weight: 600; }
+    .fresh-pc-help ol { margin: 8px 0 8px 18px; padding: 0; line-height: 1.6; }
+    .fresh-pc-help li { margin-bottom: 4px; }
+    .fresh-pc-help code { background: rgba(0, 0, 0, 0.25); padding: 1px 4px; border-radius: 4px; font-family: 'JetBrains Mono', monospace; }
+    .install-cmd { margin: 8px 0 0; background: rgba(0, 0, 0, 0.35); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 10px 12px; font-family: 'JetBrains Mono', monospace; font-size: 10px; line-height: 1.5; color: #a5b4fc; white-space: pre-wrap; word-break: break-all; }
+    .command-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    @media (max-width: 520px) { .command-buttons { grid-template-columns: 1fr; } }
+    .device-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); gap: 12px; }
+    .device-card { border: 1px solid var(--border-color); background: rgba(8, 13, 26, 0.55); border-radius: var(--radius-md); padding: 14px; }
+    .device-top { display: flex; justify-content: space-between; gap: 10px; align-items: flex-start; }
+    .device-name { font-weight: 700; font-size: 15px; }
+    .device-id { font-family: 'JetBrains Mono', monospace; font-size: 10px; color: var(--text-dim); margin-top: 2px; word-break: break-all; }
+    .badge { display: inline-flex; align-items: center; padding: 3px 9px; border-radius: 999px; font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; border: 1px solid transparent; white-space: nowrap; }
+    .badge.online { color: #6ee7b7; background: rgba(16, 185, 129, 0.12); border-color: rgba(16, 185, 129, 0.35); }
+    .badge.offline { color: #cbd5e1; background: rgba(100, 116, 139, 0.12); border-color: rgba(100, 116, 139, 0.3); }
+    .badge.queued, .badge.claimed, .badge.running { color: #93c5fd; background: rgba(59, 130, 246, 0.12); border-color: rgba(59, 130, 246, 0.35); }
+    .badge.ready_for_review, .badge.done { color: #6ee7b7; background: rgba(16, 185, 129, 0.12); border-color: rgba(16, 185, 129, 0.35); }
+    .badge.failed, .badge.cancelled, .badge.expired, .badge.needs_login { color: #fda4af; background: rgba(244, 63, 94, 0.12); border-color: rgba(244, 63, 94, 0.35); }
+    .device-meta { color: var(--text-muted); font-size: 12px; margin-top: 8px; line-height: 1.6; }
+    .chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+    .chip { font-size: 10px; font-family: 'JetBrains Mono', monospace; color: #c7d2fe; background: rgba(99, 102, 241, 0.12); border: 1px solid rgba(99, 102, 241, 0.25); border-radius: 5px; padding: 2px 6px; }
+    .device-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border-color); }
+    .device-actions label { font-size: 11px; color: var(--text-muted); display: flex; align-items: center; gap: 6px; }
+    .device-actions input[type="number"] { width: 70px; padding: 5px 7px; border-radius: 6px; border: 1px solid var(--border-color); background: rgba(0, 0, 0, 0.25); color: var(--text-main); font-family: 'JetBrains Mono', monospace; font-size: 12px; }
+    .command-list { display: flex; flex-direction: column; gap: 8px; }
+    .command-row { border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 11px 12px; background: rgba(8, 13, 26, 0.45); }
+    .command-main { display: flex; justify-content: space-between; gap: 10px; align-items: center; flex-wrap: wrap; }
+    .command-title { font-weight: 600; font-size: 13px; }
+    .command-meta { font-family: 'JetBrains Mono', monospace; font-size: 10px; color: var(--text-dim); margin-top: 2px; overflow-wrap: anywhere; }
+    .command-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+    .command-error { color: #fda4af; font-size: 12px; margin-top: 7px; line-height: 1.5; }
+    .command-footer { color: var(--text-dim); font-size: 11px; text-align: center; margin-top: 10px; }
+    .empty { color: var(--text-muted); font-size: 13px; padding: 16px; text-align: center; border: 1px dashed var(--border-color); border-radius: var(--radius-sm); }
+    .events-body { display: flex; flex-direction: column; gap: 10px; }
+    .event-line { font-family: 'JetBrains Mono', monospace; font-size: 11px; line-height: 1.55; color: #cbd5e1; display: flex; align-items: flex-start; gap: 8px; }
+    .event-line > span:last-child { min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
+    .event-line .seq { color: var(--text-dim); min-width: 34px; }
+    .event-line.warn { color: #fcd34d; }
+    .event-line.error { color: #fda4af; }
+    .result-pre { background: rgba(0, 0, 0, 0.35); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 10px; font-family: 'JetBrains Mono', monospace; font-size: 11px; color: #cbd5e1; overflow: auto; max-height: 260px; white-space: pre-wrap; word-break: break-word; }
+    .screenshot { max-width: 100%; border-radius: var(--radius-sm); border: 1px solid var(--border-color); margin-top: 10px; }
+    .btn-sm { font-size: 12px; padding: 6px 10px; }
+    .btn-danger { color: #fda4af; border: 1px solid rgba(244, 63, 94, 0.35); background: rgba(244, 63, 94, 0.08); }
+    .btn-danger:hover { background: rgba(244, 63, 94, 0.16); }
+    .muted { color: var(--text-muted); }
+    .phone-steps { margin: 8px 0 0 18px; color: var(--text-muted); font-size: 13px; line-height: 1.7; }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    @media (max-width: 360px) {
+      .pair-code { font-size: 30px; letter-spacing: 5px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="app-wrapper">
+    <header class="top-nav">
+      <div class="brand-section">
+        <div class="logo-radar">
+          <div class="radar-circle circle-1"></div>
+          <div class="radar-circle circle-2"></div>
+          <div class="radar-dot"></div>
+        </div>
+        <div class="brand-text">
+          <div class="brand-title">Job Radar <span class="gradient-text">Control Plane</span></div>
+          <div class="brand-subtitle">Devices, agents, and command queue</div>
+        </div>
+      </div>
+      <div class="nav-controls">
+        <a href="/" class="btn btn-secondary">Dashboard</a>
+        <a href="/profile.html" class="btn btn-secondary">Profile</a>
+        <a href="/api/auth/logout" class="btn btn-logout">Logout</a>
+      </div>
+    </header>
+
+    <main class="devices-main">
+      <div class="page-head">
+        <div>
+          <h1>Devices & Agents</h1>
+          <p>
+            Pair your home server, Windows PC, and phone. Agents connect outbound to this
+            control plane, claim commands, and return logs and review screenshots. Nothing
+            is exposed to the internet except this dashboard.
+          </p>
+        </div>
+        <div class="health-row" id="healthRow">
+          <span class="health-pill"><span class="health-dot"></span> Checking…</span>
+        </div>
+      </div>
+
+      <div id="banners"></div>
+
+      <div class="grid-2">
+        <section class="panel">
+          <h2>Pair a device</h2>
+          <p class="hint">
+            Create a one-time code, then run the pairing command or use the one-click launcher
+            on a fresh PC. Codes expire after 10 minutes and can only be used once.
+          </p>
+          <button class="btn btn-primary" id="btnPair">Generate pairing code</button>
+          <div class="pair-box" id="pairBox" hidden>
+            <div class="pair-code" id="pairCode">------</div>
+            <div class="pair-meta" id="pairMeta"></div>
+            <div class="pair-actions">
+              <button class="btn btn-secondary btn-sm" id="btnCopyCode">Copy code</button>
+              <button class="btn btn-secondary btn-sm" id="btnCopyCommand">Copy pairing command</button>
+            </div>
+            <pre class="pair-cmd" id="pairCmd"></pre>
+          </div>
+
+          <div class="fresh-pc">
+            <div class="fresh-pc-title">Fresh PC? One-click setup</div>
+            <p>
+              Generate a code above, download the launcher on the new PC, double-click it,
+              and paste the code. It installs Node.js, dependencies, and Chromium, pairs the
+              PC, installs login auto-start, and starts the agent.
+            </p>
+            <div class="fresh-pc-actions">
+              <a class="btn btn-primary btn-sm" href="/downloads/start-agent.cmd" download>Download start-agent.cmd</a>
+              <button class="btn btn-secondary btn-sm" id="btnCopyInstall" type="button">Copy PowerShell command</button>
+              <span class="fresh-pc-note">Windows &middot; no admin needed &middot; starts at login</span>
+            </div>
+            <p style="margin-top:10px;margin-bottom:0;font-size:11px;color:var(--text-dim);">
+              If Windows shows a SmartScreen prompt, choose <strong>More info</strong> then
+              <strong>Run anyway</strong>. The file contains no secrets; pairing uses the
+              one-time code above. Advanced:
+              <a href="/downloads/start-agent.ps1" download>.ps1 version</a>.
+            </p>
+            <details class="fresh-pc-help">
+              <summary>Windows blocked it or says it can&rsquo;t run?</summary>
+              <ol>
+                <li><strong>SmartScreen:</strong> click <strong>More info</strong> &rarr; <strong>Run anyway</strong>.</li>
+                <li><strong>Smart App Control / antivirus:</strong> open PowerShell (Win&nbsp;+&nbsp;X &rarr; Terminal or Windows PowerShell), paste the command below, and press Enter. It downloads and runs the same setup without executing a downloaded <code>.cmd</code>.</li>
+                <li><strong>Work or school PC:</strong> AppLocker or WDAC may block unsigned scripts; use a PC you control.</li>
+              </ol>
+              <pre class="install-cmd" id="installCmd"></pre>
+            </details>
+          </div>
+        </section>
+
+        <section class="panel">
+          <h2>Quick commands</h2>
+          <p class="hint">
+            Commands are queued in D1 and picked up by the highest-priority online agent.
+            Scans suppress duplicate local alerts; the Worker records new matches.
+          </p>
+          <div class="command-buttons">
+            <button class="btn btn-secondary" data-command="health.ping">Ping agents</button>
+            <button class="btn btn-secondary" data-command="scan.teletalk">Scan Teletalk</button>
+            <button class="btn btn-secondary" data-command="scan.bb">Scan BB + notices</button>
+            <button class="btn btn-secondary" data-command="portal.login">Portal login</button>
+          </div>
+          <p class="hint" style="margin-top:12px;margin-bottom:0;">
+            Portal login opens a visible browser and requires a device with the
+            <code>headed</code> capability. Run it on the Windows PC while you are at the screen.
+          </p>
+        </section>
+      </div>
+
+      <section class="panel">
+        <div class="panel-head">
+          <div>
+            <h2>Devices</h2>
+            <div class="hint" style="margin:0;">Priority 10 runs first, then 20, then 90. Lower number = higher priority.</div>
+          </div>
+          <button class="btn btn-secondary btn-sm" id="btnRefresh">Refresh</button>
+        </div>
+        <div id="deviceList"><div class="empty">Loading devices…</div></div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <div>
+            <h2>Recent commands</h2>
+            <div class="hint" style="margin:0;">Click “Logs” to stream the agent’s output and review screenshots.</div>
+          </div>
+        </div>
+        <div class="panel-actions" style="margin-bottom:12px; justify-content:flex-end;">
+          <button class="btn btn-secondary btn-sm" id="btnToggleCommands" hidden>Show all</button>
+          <button class="btn btn-secondary btn-sm btn-danger" id="btnClearCommands">Clear finished</button>
+        </div>
+        <div id="commandList" class="command-list"><div class="empty">Loading commands…</div></div>
+      </section>
+
+      <section class="panel" id="eventsPanel" hidden>
+        <div class="panel-head">
+          <h2 id="eventsTitle">Command log</h2>
+          <button class="btn btn-secondary btn-sm" id="btnCloseEvents">Close</button>
+        </div>
+        <div class="events-body" id="eventsBody"></div>
+      </section>
+
+      <section class="panel">
+        <h2>Phone fallback (Android)</h2>
+        <p class="hint">
+          The phone is an assisted fallback, not a headless worker. It can monitor the
+          same data, queue commands, and use an in-browser fill helper while the desktop
+          agents are offline.
+        </p>
+        <ol class="phone-steps">
+          <li>Open this dashboard in Chrome on Android.</li>
+          <li>Use the browser menu → <strong>Add to Home screen</strong> / <strong>Install app</strong>.</li>
+          <li>Sign in once; the PWA caches the dashboard shell and public job/notice lists for offline reading.</li>
+          <li>For a form, open the job’s apply link in the phone browser and fill it manually or with your saved fill helper. Never auto-submit.</li>
+        </ol>
+      </section>
+    </main>
+  </div>
+
+  <div class="toast-container" id="toastContainer"></div>
+
+  <script>
+    (function () {
+      "use strict";
+
+      const state = {
+        health: null,
+        devices: [],
+        commands: [],
+        commandsExpanded: false,
+        user: null,
+        pairExpiresAt: null,
+        pairTimer: null,
+        loading: false,
+      };
+
+      const $ = (selector) => document.querySelector(selector);
+
+      function esc(value) {
+        return String(value == null ? "" : value).replace(/[&<>"']/g, function (ch) {
+          return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch];
+        });
+      }
+
+      function toast(message, type) {
+        const container = $("#toastContainer");
+        if (!container) return;
+        const el = document.createElement("div");
+        el.className = "toast " + (type || "info");
+        el.textContent = message;
+        container.appendChild(el);
+        setTimeout(function () { el.remove(); }, 4200);
+      }
+
+      async function api(path, options) {
+        const opts = options || {};
+        const headers = Object.assign(
+          { Accept: "application/json" },
+          opts.body ? { "Content-Type": "application/json" } : {},
+          opts.headers || {}
+        );
+        const res = await fetch(path, Object.assign({}, opts, { headers: headers }));
+        if (res.status === 401) {
+          window.location.href = "/login.html";
+          throw new Error("Authentication required");
+        }
+        const data = await res.json().catch(function () { return {}; });
+        if (!res.ok) throw new Error(data.error || "HTTP " + res.status);
+        return data;
+      }
+
+      function timeAgo(value) {
+        if (!value) return "never";
+        const then = new Date(value).getTime();
+        if (!Number.isFinite(then)) return String(value);
+        const seconds = Math.max(0, Math.round((Date.now() - then) / 1000));
+        if (seconds < 60) return seconds + "s ago";
+        if (seconds < 3600) return Math.round(seconds / 60) + "m ago";
+        if (seconds < 86400) return Math.round(seconds / 3600) + "h ago";
+        return Math.round(seconds / 86400) + "d ago";
+      }
+
+      function commandLabel(type) {
+        return {
+          "health.ping": "Ping",
+          "scan.bb": "Scan Bangladesh Bank",
+          "scan.teletalk": "Scan Teletalk",
+          "apply.prepare": "Prepare application",
+          "apply.manual": "Phone fill",
+          "apply.submit": "Submit (disabled)",
+          "portal.login": "Portal login",
+        }[type] || type;
+      }
+
+      function setControlUnavailable(message) {
+        const deviceList = $("#deviceList");
+        const commandList = $("#commandList");
+        if (deviceList) deviceList.innerHTML = '<div class="empty">' + esc(message) + '</div>';
+        if (commandList) commandList.innerHTML = '<div class="empty">' + esc(message) + '</div>';
+        const pair = $("#btnPair");
+        if (pair) {
+          pair.disabled = true;
+          pair.title = message;
+        }
+        document.querySelectorAll("[data-command]").forEach(function (btn) {
+          btn.disabled = true;
+          btn.title = message;
+        });
+      }
+
+      function setControlAvailable() {
+        const pair = $("#btnPair");
+        if (pair) {
+          pair.disabled = false;
+          pair.title = "";
+        }
+        document.querySelectorAll("[data-command]").forEach(function (btn) {
+          btn.disabled = false;
+          btn.title = "";
+        });
+      }
+
+      function renderHealth() {
+        const row = $("#healthRow");
+        const banners = $("#banners");
+        const health = state.health;
+
+        if (!health) {
+          row.innerHTML = '<span class="health-pill"><span class="health-dot red"></span> Control plane unreachable</span>';
+          banners.innerHTML =
+            '<div class="banner error">The control-plane API is not reachable. This page needs the Cloudflare Worker with a D1 binding. The local <code>npm run dashboard</code> server does not include these routes.</div>';
+          setControlUnavailable("Control plane unreachable. Pairing and commands are unavailable.");
+          return;
+        }
+
+        if (health.local || health.controlPlane === false) {
+          row.innerHTML =
+            '<span class="health-pill"><span class="health-dot amber"></span> Local dashboard</span>' +
+            '<span class="health-pill"><span class="health-dot red"></span> Control plane not connected</span>';
+          banners.innerHTML =
+            '<div class="banner">Device pairing and the command queue run on the Cloudflare Worker (D1 + R2), not on the local <code>npm run dashboard</code> server. Deploy the Worker or run <code>npx wrangler dev</code> to use this page.</div>';
+          setControlUnavailable("Control plane not connected. Deploy the Worker to pair devices and queue commands.");
+          return;
+        }
+
+        const d1 = Boolean(health.d1);
+        const r2 = Boolean(health.r2);
+        const agents = Number(health.agentsOnline || 0);
+        row.innerHTML =
+          '<span class="health-pill"><span class="health-dot ' + (d1 ? "green" : "red") + '"></span> D1 ' + (d1 ? "connected" : "missing") + '</span>' +
+          '<span class="health-pill"><span class="health-dot ' + (r2 ? "green" : "amber") + '"></span> R2 ' + (r2 ? "connected" : "not configured") + '</span>' +
+          '<span class="health-pill"><span class="health-dot ' + (agents > 0 ? "green" : "amber") + '"></span> ' + agents + ' agent' + (agents === 1 ? "" : "s") + ' online</span>';
+
+        if (!d1) {
+          banners.innerHTML =
+            '<div class="banner">D1 is not configured on this Worker. Create the database, apply <code>migrations/0001_init.sql</code>, and set the <code>DB</code> binding in <code>wrangler.toml</code> before pairing devices.</div>';
+          setControlUnavailable("D1 is not configured on the Worker. Pairing and commands are unavailable.");
+        } else if (!r2) {
+          banners.innerHTML =
+            '<div class="banner">R2 is not configured. Commands and review screenshots still work — screenshots are stored in D1 (max 1.4 MB each).</div>';
+          setControlAvailable();
+        } else {
+          banners.innerHTML = "";
+          setControlAvailable();
+        }
+      }
+
+      function renderDevices() {
+        const host = $("#deviceList");
+        if (!state.devices.length) {
+          host.innerHTML =
+            '<div class="empty">No devices paired yet. Generate a pairing code above, then run the agent on your PC or home server.</div>';
+          return;
+        }
+
+        host.innerHTML =
+          '<div class="device-grid">' +
+          state.devices
+            .map(function (device) {
+              const caps = Array.isArray(device.capabilities) ? device.capabilities : [];
+              return (
+                '<div class="device-card">' +
+                '<div class="device-top">' +
+                '<div><div class="device-name">' + esc(device.name) + '</div>' +
+                '<div class="device-id">' + esc(device.id) + '</div></div>' +
+                '<span class="badge ' + (device.online ? "online" : "offline") + '">' + (device.online ? "online" : "offline") + '</span>' +
+                '</div>' +
+                '<div class="device-meta">' +
+                "Platform: " + esc(device.platform || "?") +
+                " · Priority: " + esc(device.priority == null ? "?" : device.priority) +
+                " · Last seen: " + esc(timeAgo(device.lastSeen)) +
+                (device.agentVersion ? " · Agent v" + esc(device.agentVersion) : "") +
+                '</div>' +
+                '<div class="chips">' +
+                (caps.length
+                  ? caps.map(function (cap) { return '<span class="chip">' + esc(cap) + '</span>'; }).join("")
+                  : '<span class="chip">no capabilities</span>') +
+                '</div>' +
+                '<div class="device-actions">' +
+                '<label>Priority <input type="number" min="1" max="1000" value="' + esc(device.priority) + '" data-priority="' + esc(device.id) + '"></label>' +
+                '<button class="btn btn-secondary btn-sm" data-save-device="' + esc(device.id) + '">Save</button>' +
+                '<button class="btn btn-sm btn-danger" data-revoke-device="' + esc(device.id) + '">Revoke</button>' +
+                '</div>' +
+                '</div>'
+              );
+            })
+            .join("") +
+          '</div>';
+      }
+
+      const COMMANDS_COLLAPSED = 3;
+
+      function renderCommands() {
+        const host = $("#commandList");
+        const toggle = $("#btnToggleCommands");
+        const total = state.commands.length;
+        const visibleCount = state.commandsExpanded ? total : Math.min(total, COMMANDS_COLLAPSED);
+        const visible = state.commands.slice(0, visibleCount);
+
+        if (toggle) {
+          toggle.hidden = total <= COMMANDS_COLLAPSED;
+          toggle.textContent = state.commandsExpanded
+            ? "Show recent"
+            : "Show all (" + total + ")";
+        }
+
+        if (!total) {
+          host.innerHTML =
+            '<div class="empty">No commands yet. Use a quick command above, or click Autofill on a job.</div>';
+          return;
+        }
+
+        host.innerHTML =
+          visible
+            .map(function (cmd) {
+              const canCancel = ["queued", "claimed", "running", "needs_login"].indexOf(cmd.status) >= 0;
+              return (
+                '<div class="command-row">' +
+                '<div class="command-main">' +
+                '<div><div class="command-title">' + esc(commandLabel(cmd.type)) + '</div>' +
+                '<div class="command-meta">' + esc(cmd.id) + ' · ' + esc(timeAgo(cmd.createdAt)) + '</div></div>' +
+                '<span class="badge ' + esc(cmd.status) + '">' + esc(cmd.status) + '</span>' +
+                '</div>' +
+                (cmd.error ? '<div class="command-error">' + esc(cmd.error) + '</div>' : "") +
+                '<div class="command-actions">' +
+                '<button class="btn btn-secondary btn-sm" data-logs="' + esc(cmd.id) + '">Logs</button>' +
+                (canCancel
+                  ? '<button class="btn btn-secondary btn-sm btn-danger" data-cancel="' + esc(cmd.id) + '">Cancel</button>'
+                  : "") +
+                '</div>' +
+                '</div>'
+              );
+            })
+            .join("") +
+          (total > COMMANDS_COLLAPSED
+            ? '<div class="command-footer">' +
+              (state.commandsExpanded
+                ? "Showing all " + total + " commands."
+                : "Showing latest " + visibleCount + " of " + total + " commands.") +
+              '</div>'
+            : "");
+      }
+
+      async function loadHealth() {
+        try {
+          state.health = await api("/api/health");
+        } catch (err) {
+          state.health = null;
+        }
+        renderHealth();
+      }
+
+      async function loadDevices() {
+        const data = await api("/api/devices");
+        state.devices = Array.isArray(data.devices) ? data.devices : [];
+        renderDevices();
+      }
+
+      async function loadCommands() {
+        const data = await api("/api/commands?limit=50");
+        state.commands = Array.isArray(data.commands) ? data.commands : [];
+        renderCommands();
+      }
+
+      async function refresh() {
+        if (state.loading) return;
+        state.loading = true;
+        try {
+          await loadHealth();
+          if (state.health && state.health.d1) {
+            await Promise.all([loadDevices(), loadCommands()]);
+          }
+        } catch (err) {
+          toast(err.message, "error");
+        } finally {
+          state.loading = false;
+        }
+      }
+
+      function startPairCountdown(expiresAt) {
+        state.pairExpiresAt = expiresAt;
+        if (state.pairTimer) clearInterval(state.pairTimer);
+        const tick = function () {
+          const meta = $("#pairMeta");
+          if (!meta || !state.pairExpiresAt) return;
+          const remaining = new Date(state.pairExpiresAt).getTime() - Date.now();
+          if (remaining <= 0) {
+            meta.textContent = "This code has expired. Generate a new one.";
+            clearInterval(state.pairTimer);
+            state.pairTimer = null;
+            return;
+          }
+          const mins = Math.floor(remaining / 60000);
+          const secs = Math.floor((remaining % 60000) / 1000);
+          meta.textContent = "Expires in " + mins + ":" + String(secs).padStart(2, "0");
+        };
+        tick();
+        state.pairTimer = setInterval(tick, 1000);
+      }
+
+      async function createPairingCode() {
+        const btn = $("#btnPair");
+        btn.disabled = true;
+        btn.textContent = "Generating…";
+        try {
+          const data = await api("/api/devices/pair-code", {
+            method: "POST",
+            body: JSON.stringify({}),
+          });
+          $("#pairBox").hidden = false;
+          $("#pairCode").textContent = data.code;
+          const command =
+            "npm run agent:pair -- --server " + window.location.origin + " --code " + data.code;
+          $("#pairCmd").textContent = command;
+          startPairCountdown(data.expiresAt);
+          toast("Pairing code created. It expires in 10 minutes.", "success");
+        } catch (err) {
+          toast(err.message, "error");
+        } finally {
+          btn.disabled = false;
+          btn.textContent = "Generate pairing code";
+        }
+      }
+
+      function installCommand() {
+        const base = (window.location.origin || "https://job-automation.taion16240.workers.dev").replace(/\/+$/, "");
+        return (
+          "$u='" + base + "/downloads/start-agent.ps1'; " +
+          "$p=Join-Path $env:TEMP 'start-agent.ps1'; " +
+          "Invoke-WebRequest $u -OutFile $p -UseBasicParsing; " +
+          "Unblock-File $p -ErrorAction SilentlyContinue; " +
+          "& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $p"
+        );
+      }
+
+      async function copyText(text, label) {
+        try {
+          await navigator.clipboard.writeText(text);
+          toast(label + " copied.", "success");
+          return;
+        } catch (err) {
+          // Clipboard API can be unavailable on older browsers or non-HTTPS origins.
+        }
+        try {
+          const area = document.createElement("textarea");
+          area.value = text;
+          area.setAttribute("readonly", "");
+          area.style.position = "fixed";
+          area.style.top = "-1000px";
+          area.style.opacity = "0";
+          document.body.appendChild(area);
+          area.select();
+          const ok = document.execCommand("copy");
+          area.remove();
+          if (ok) {
+            toast(label + " copied.", "success");
+            return;
+          }
+        } catch (err) {
+          // Fall through to the manual-copy message.
+        }
+        toast("Could not copy. Select it manually.", "error");
+      }
+
+      async function queueCommand(type) {
+        const payload = type === "portal.login" ? { portal: "teletalk" } : {};
+        const body = {
+          type: type,
+          payload: payload,
+          idempotencyKey:
+            type.indexOf("scan.") === 0
+              ? type + ":" + new Date().toISOString().slice(0, 13)
+              : type + ":" + Date.now(),
+        };
+        if (type === "portal.login") {
+          const headed = state.devices.some(function (device) {
+            return device.online && Array.isArray(device.capabilities) && device.capabilities.indexOf("headed") >= 0;
+          });
+          if (!headed) {
+            toast("No online headed agent. The command will wait in the queue.", "error");
+          }
+        }
+        await api("/api/commands", { method: "POST", body: JSON.stringify(body) });
+        toast(commandLabel(type) + " queued.", "success");
+        await loadCommands();
+      }
+
+      async function loadCommandLog(id) {
+        const panel = $("#eventsPanel");
+        const body = $("#eventsBody");
+        panel.hidden = false;
+        body.innerHTML = '<div class="empty">Loading command…</div>';
+        panel.scrollIntoView({ behavior: "smooth", block: "start" });
+        try {
+          const data = await api("/api/commands/" + encodeURIComponent(id));
+          const cmd = data.command;
+          const events = Array.isArray(data.events) ? data.events : [];
+          const shotId = cmd && cmd.result && cmd.result.screenshotId;
+          $("#eventsTitle").textContent = commandLabel(cmd.type) + " · " + cmd.status;
+
+          let html = "";
+          if (cmd.error) html += '<div class="banner error">' + esc(cmd.error) + '</div>';
+          if (shotId) {
+            html +=
+              '<div><a class="btn btn-secondary btn-sm" target="_blank" rel="noopener" href="/api/screenshots/' +
+              encodeURIComponent(shotId) +
+              '">Open full screenshot</a></div>' +
+              '<img class="screenshot" alt="Review screenshot" src="/api/screenshots/' +
+              encodeURIComponent(shotId) +
+              '">';
+          }
+          if (cmd.result) {
+            html += '<pre class="result-pre">' + esc(JSON.stringify(cmd.result, null, 2)) + '</pre>';
+          }
+          html +=
+            '<div class="command-list">' +
+            (events.length
+              ? events
+                  .map(function (event) {
+                    return (
+                      '<div class="event-line ' + esc(event.level) + '">' +
+                      '<span class="seq">#' + esc(event.seq) + '</span>' +
+                      '<span>' + esc(event.message) + '</span>' +
+                      '</div>'
+                    );
+                  })
+                  .join("")
+              : '<div class="empty">No agent log lines yet.</div>') +
+            '</div>';
+          body.innerHTML = html;
+        } catch (err) {
+          body.innerHTML = '<div class="banner error">' + esc(err.message) + '</div>';
+        }
+      }
+
+      async function cancelCommand(id) {
+        if (!window.confirm("Cancel this command?")) return;
+        try {
+          await api("/api/commands/" + encodeURIComponent(id) + "/cancel", { method: "POST", body: "{}" });
+          toast("Command cancelled.", "success");
+          await loadCommands();
+        } catch (err) {
+          toast(err.message, "error");
+        }
+      }
+
+      function toggleCommands() {
+        state.commandsExpanded = !state.commandsExpanded;
+        renderCommands();
+      }
+
+      async function clearFinishedCommands() {
+        if (
+          !window.confirm(
+            "Delete finished commands (done, failed, cancelled, expired)? Queued and running commands are kept."
+          )
+        ) {
+          return;
+        }
+        const btn = $("#btnClearCommands");
+        btn.disabled = true;
+        try {
+          const data = await api("/api/commands?keep=0", { method: "DELETE" });
+          const deleted = Number(data.deleted || 0);
+          toast(
+            "Deleted " + deleted + " finished command" + (deleted === 1 ? "" : "s") + ".",
+            "success"
+          );
+          await loadCommands();
+        } catch (err) {
+          toast(err.message, "error");
+        } finally {
+          btn.disabled = false;
+        }
+      }
+
+      async function saveDevicePriority(id) {
+        const input = document.querySelector('[data-priority="' + CSS.escape(id) + '"]');
+        if (!input) return;
+        const priority = Number(input.value);
+        if (!Number.isFinite(priority) || priority < 1 || priority > 1000) {
+          toast("Priority must be between 1 and 1000.", "error");
+          return;
+        }
+        try {
+          await api("/api/devices/" + encodeURIComponent(id), {
+            method: "PATCH",
+            body: JSON.stringify({ priority: priority }),
+          });
+          toast("Device priority updated.", "success");
+          await loadDevices();
+        } catch (err) {
+          toast(err.message, "error");
+        }
+      }
+
+      async function revokeDevice(id) {
+        if (!window.confirm("Revoke this device? Its agent token will stop working immediately.")) return;
+        try {
+          await api("/api/devices/" + encodeURIComponent(id), { method: "DELETE" });
+          toast("Device revoked.", "success");
+          await loadDevices();
+        } catch (err) {
+          toast(err.message, "error");
+        }
+      }
+
+      function bindEvents() {
+        const installEl = $("#installCmd");
+        if (installEl) installEl.textContent = installCommand();
+
+        $("#btnPair").addEventListener("click", createPairingCode);
+        $("#btnCopyInstall").addEventListener("click", function () {
+          copyText(installCommand(), "PowerShell install command");
+        });
+        $("#btnRefresh").addEventListener("click", refresh);
+        $("#btnToggleCommands").addEventListener("click", toggleCommands);
+        $("#btnClearCommands").addEventListener("click", clearFinishedCommands);
+        $("#btnCloseEvents").addEventListener("click", function () {
+          $("#eventsPanel").hidden = true;
+        });
+        $("#btnCopyCode").addEventListener("click", function () {
+          copyText($("#pairCode").textContent, "Pairing code");
+        });
+        $("#btnCopyCommand").addEventListener("click", function () {
+          copyText($("#pairCmd").textContent, "Pairing command");
+        });
+
+        document.addEventListener("click", function (event) {
+          const quick = event.target.closest("[data-command]");
+          if (quick) {
+            queueCommand(quick.getAttribute("data-command")).catch(function (err) {
+              toast(err.message, "error");
+            });
+            return;
+          }
+          const logs = event.target.closest("[data-logs]");
+          if (logs) {
+            loadCommandLog(logs.getAttribute("data-logs"));
+            return;
+          }
+          const cancel = event.target.closest("[data-cancel]");
+          if (cancel) {
+            cancelCommand(cancel.getAttribute("data-cancel"));
+            return;
+          }
+          const save = event.target.closest("[data-save-device]");
+          if (save) {
+            saveDevicePriority(save.getAttribute("data-save-device"));
+            return;
+          }
+          const revoke = event.target.closest("[data-revoke-device]");
+          if (revoke) {
+            revokeDevice(revoke.getAttribute("data-revoke-device"));
+          }
+        });
+      }
+
+      async function init() {
+        bindEvents();
+        try {
+          const me = await api("/api/auth/me");
+          state.user = me.user;
+          if (!state.user) {
+            window.location.href = "/login.html";
+            return;
+          }
+        } catch (err) {
+          return;
+        }
+        await refresh();
+        setInterval(function () {
+          if (!document.hidden) refresh();
+        }, 6000);
+
+        if ("serviceWorker" in navigator) {
+          navigator.serviceWorker.register("/sw.js").catch(function () {});
+        }
+      }
+
+      init();
+    })();
+  </script>
+</body>
+</html>
