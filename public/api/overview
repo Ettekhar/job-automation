@@ -9,14 +9,14 @@
     "matchedNoticesCount": 2,
     "titanStatus": "Ready",
     "lastScrape": {
-      "id": "scrape_1797652038180",
-      "timestamp": "2026-12-19T03:47:18.180Z",
+      "id": "scrape_1797679793294",
+      "timestamp": "2026-12-19T11:29:53.294Z",
       "status": "completed",
       "dryRun": false,
-      "durationSeconds": 314,
-      "circularsScanned": 53,
-      "totalPostsFound": 442,
-      "matchedPosts": 10,
+      "durationSeconds": 234,
+      "circularsScanned": 20,
+      "totalPostsFound": 60,
+      "matchedPosts": 2,
       "newMatchingPosts": 0,
       "notificationsSent": 0,
       "bbJobsFound": 0,
@@ -27,8 +27,8 @@
       "eligibilityUnknown": 0,
       "warningNotificationsSent": 0,
       "errors": [
-        "BB scrape note: page.goto: Timeout 35000ms exceeded.\nCall log:\n  - navigating to \"https://erecruitment.bb.org.bd/onlineapp/joblist.php\", waiting until \"domcontentloaded\"\n",
-        "BSCS scrape note: page.goto: Timeout 35000ms exceeded.\nCall log:\n  - navigating to \"https://erecruitment.bb.org.bd/career/jobopportunity_bscs.php\", waiting until \"domcontentloaded\"\n"
+        "BB scrape note: page.goto: net::ERR_NAME_NOT_RESOLVED at https://erecruitment.bb.org.bd/onlineapp/joblist.php\nCall log:\n  - navigating to \"https://erecruitment.bb.org.bd/onlineapp/joblist.php\", waiting until \"domcontentloaded\"\n",
+        "BSCS scrape note: page.goto: net::ERR_NAME_NOT_RESOLVED at https://erecruitment.bb.org.bd/career/jobopportunity_bscs.php\nCall log:\n  - navigating to \"https://erecruitment.bb.org.bd/career/jobopportunity_bscs.php\", waiting until \"domcontentloaded\"\n"
       ],
       "bscsNotices": 0,
       "bscsMatched": 0,
@@ -40,7 +40,7 @@
     "scheduler": {
       "enabled": true,
       "intervalMinutes": 360,
-      "nextRun": "2026-12-19T09:47:18.368Z",
+      "nextRun": "2026-12-19T17:29:53.552Z",
       "mode": "GitHub Actions (Every 6h)"
     }
   }
