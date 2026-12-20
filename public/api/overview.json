@@ -1,22 +1,22 @@
 {
   "success": true,
   "stats": {
-    "totalJobs": 483,
+    "totalJobs": 499,
     "matchedJobs": 10,
-    "seenCount": 483,
+    "seenCount": 499,
     "bbJobs": 1,
     "noticesCount": 11,
     "matchedNoticesCount": 2,
     "titanStatus": "Ready",
     "lastScrape": {
-      "id": "scrape_1797737399566",
-      "timestamp": "2026-12-20T03:29:59.566Z",
+      "id": "scrape_1797766829238",
+      "timestamp": "2026-12-20T11:40:29.238Z",
       "status": "completed",
       "dryRun": false,
-      "durationSeconds": 173,
-      "circularsScanned": 20,
-      "totalPostsFound": 0,
-      "matchedPosts": 0,
+      "durationSeconds": 442,
+      "circularsScanned": 55,
+      "totalPostsFound": 444,
+      "matchedPosts": 8,
       "newMatchingPosts": 0,
       "notificationsSent": 0,
       "bbJobsFound": 0,
@@ -27,8 +27,8 @@
       "eligibilityUnknown": 0,
       "warningNotificationsSent": 0,
       "errors": [
-        "BB portal did not serve the job list to this runner: F5 CAPTCHA challenge (support ID 2165770901037621813). This is expected on GitHub Actions (cloud IP) — the local Bangladeshi runner covers BB.",
-        "BSCS notice board did not serve content to this runner: F5 CAPTCHA challenge (support ID 2165770901032325527). Expected on cloud IPs — covered by the local runner."
+        "BB portal did not serve the job list to this runner: F5 CAPTCHA challenge (support ID 2165770902266388980). This is expected on GitHub Actions (cloud IP) — the local Bangladeshi runner covers BB.",
+        "BSCS notice board did not serve content to this runner: F5 CAPTCHA challenge (support ID 2165770901112208437). Expected on cloud IPs — covered by the local runner."
       ],
       "bscsNotices": 0,
       "bscsMatched": 0,
@@ -40,7 +40,7 @@
     "scheduler": {
       "enabled": true,
       "intervalMinutes": 360,
-      "nextRun": "2026-12-20T09:29:59.761Z",
+      "nextRun": "2026-12-20T17:40:29.511Z",
       "mode": "GitHub Actions (Every 6h)"
     }
   }
