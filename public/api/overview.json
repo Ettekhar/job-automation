@@ -9,11 +9,11 @@
     "matchedNoticesCount": 2,
     "titanStatus": "Ready",
     "lastScrape": {
-      "id": "scrape_1798408540208",
-      "timestamp": "2026-12-27T21:55:40.208Z",
+      "id": "scrape_1798432540808",
+      "timestamp": "2026-12-28T04:35:40.808Z",
       "status": "completed",
       "dryRun": false,
-      "durationSeconds": 261,
+      "durationSeconds": 216,
       "circularsScanned": 45,
       "totalPostsFound": 319,
       "matchedPosts": 3,
@@ -27,8 +27,8 @@
       "eligibilityUnknown": 0,
       "warningNotificationsSent": 0,
       "errors": [
-        "BB scrape note: page.goto: net::ERR_CONNECTION_REFUSED at https://erecruitment.bb.org.bd/onlineapp/joblist.php\nCall log:\n  - navigating to \"https://erecruitment.bb.org.bd/onlineapp/joblist.php\", waiting until \"domcontentloaded\"\n",
-        "BSCS scrape note: page.goto: net::ERR_CONNECTION_REFUSED at https://erecruitment.bb.org.bd/career/jobopportunity_bscs.php\nCall log:\n  - navigating to \"https://erecruitment.bb.org.bd/career/jobopportunity_bscs.php\", waiting until \"domcontentloaded\"\n"
+        "BB portal did not serve the job list to this runner: F5 CAPTCHA challenge (support ID 2165770901690732722). This is expected on GitHub Actions (cloud IP) — the local Bangladeshi runner covers BB.",
+        "BSCS notice board did not serve content to this runner: F5 CAPTCHA challenge (support ID 2165770903032680403). Expected on cloud IPs — covered by the local runner."
       ],
       "bscsNotices": 0,
       "bscsMatched": 0,
@@ -40,7 +40,7 @@
     "scheduler": {
       "enabled": true,
       "intervalMinutes": 360,
-      "nextRun": "2026-12-28T03:55:40.393Z",
+      "nextRun": "2026-12-28T10:35:41.002Z",
       "mode": "GitHub Actions (Every 6h)"
     }
   }
