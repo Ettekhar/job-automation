@@ -1,21 +1,21 @@
 {
   "success": true,
   "stats": {
-    "totalJobs": 537,
+    "totalJobs": 548,
     "matchedJobs": 10,
-    "seenCount": 537,
+    "seenCount": 548,
     "bbJobs": 1,
     "noticesCount": 11,
     "matchedNoticesCount": 2,
     "titanStatus": "Ready",
     "lastScrape": {
-      "id": "scrape_1798508071605",
-      "timestamp": "2026-12-29T01:34:31.605Z",
+      "id": "scrape_1798554849161",
+      "timestamp": "2026-12-29T14:34:09.161Z",
       "status": "completed",
       "dryRun": false,
-      "durationSeconds": 440,
-      "circularsScanned": 45,
-      "totalPostsFound": 319,
+      "durationSeconds": 333,
+      "circularsScanned": 46,
+      "totalPostsFound": 330,
       "matchedPosts": 3,
       "newMatchingPosts": 0,
       "notificationsSent": 0,
@@ -27,8 +27,8 @@
       "eligibilityUnknown": 0,
       "warningNotificationsSent": 0,
       "errors": [
-        "BB scrape note: page.goto: net::ERR_CONNECTION_REFUSED at https://erecruitment.bb.org.bd/onlineapp/joblist.php\nCall log:\n  - navigating to \"https://erecruitment.bb.org.bd/onlineapp/joblist.php\", waiting until \"domcontentloaded\"\n",
-        "BSCS scrape note: page.goto: net::ERR_CONNECTION_REFUSED at https://erecruitment.bb.org.bd/career/jobopportunity_bscs.php\nCall log:\n  - navigating to \"https://erecruitment.bb.org.bd/career/jobopportunity_bscs.php\", waiting until \"domcontentloaded\"\n"
+        "BB portal did not serve the job list to this runner: F5 CAPTCHA challenge (support ID 2165770901868984501). This is expected on GitHub Actions (cloud IP) — the local Bangladeshi runner covers BB.",
+        "BSCS notice board did not serve content to this runner: F5 CAPTCHA challenge (support ID 2165770903243821108). Expected on cloud IPs — covered by the local runner."
       ],
       "bscsNotices": 0,
       "bscsMatched": 0,
@@ -40,7 +40,7 @@
     "scheduler": {
       "enabled": true,
       "intervalMinutes": 360,
-      "nextRun": "2026-12-29T07:34:31.905Z",
+      "nextRun": "2026-12-29T20:34:09.441Z",
       "mode": "GitHub Actions (Every 6h)"
     }
   }
